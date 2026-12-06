@@ -32,7 +32,7 @@ const timeoutParameter = z
   .max(MAX_TIMEOUT_MS / 1000)
   .describe(
     'Seconds to wait for Figma to answer. Figma cannot be interrupted, so a script that outlives this keeps running ' +
-      'in the file. Your client may stop waiting sooner (Codex allows 60 s by default).'
+      'in the file. Your MCP client may stop waiting sooner, with the same effect.'
   )
 
 const toMilliseconds = (seconds: number): number => Math.round(seconds * 1000)
