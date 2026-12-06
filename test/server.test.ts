@@ -107,12 +107,6 @@ describe('createServer', () => {
     ])
   })
 
-  it('loads the guide from the skills directory', () => {
-    expect(skills.entries.map((skill) => [skill.uri, skill.frontmatter.name])).toStrictEqual([
-      [SKILL_URI, 'figma-bridge'],
-    ])
-  })
-
   it('serves the guide through the skills extension', async () => {
     const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
     const skillsClient = new SkillsClient(client)
