@@ -105,15 +105,7 @@ const asciiBytes = (text: string): Uint8Array => {
   return bytes
 }
 
-const toHex = (bytes: Uint8Array): string => {
-  let hex = ''
-
-  for (let i = 0; i < bytes.length; i++) {
-    hex += (bytes[i] as number).toString(16).padStart(2, '0')
-  }
-
-  return hex
-}
+const toHex = (bytes: Uint8Array): string => Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
 
 export const hmacSha256Hex = (key: string, message: string): string => {
   const keyBytes = asciiBytes(key)
