@@ -4,6 +4,7 @@ import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { Bridge, type BridgeStatus } from '../src/bridge.js'
 import { type Command, type CommandResult } from '../src/protocol.js'
 import { createServer, SERVE_OPTIONS } from '../src/server.js'
 
@@ -24,8 +25,7 @@ afterEach(async () => {
 const fakeBridge = (result: CommandResult) => {
   const requests: IRecordedRequest[] = []
   const bridge = {
-    role: 'hub' as const,
-    sessions: () => Promise.resolve([]),
+    status: (): Promise<BridgeStatus> => Promise.resolve({ role: 'hub', port: 38547, sessions: [] }),
     request: (session: string | null, command: Command, timeoutMs: number): Promise<CommandResult> => {
       requests.push({ session, command, timeoutMs })
 
@@ -53,6 +53,12 @@ const connect = async (
   await client.connect(clientTransport)
 
   return client
+}
+
+const parseText = (result: Awaited<ReturnType<Client['callTool']>>) => {
+  const [block] = result.content as { type: string; text: string }[]
+
+  return JSON.parse(block?.text ?? 'null') as { error: { message: string } }
 }
 
 describe('createServer', () => {
@@ -145,6 +151,29 @@ describe('createServer', () => {
     // Assert
     await expect(call).rejects.toThrow()
     await expect.poll(() => signals[0]?.aborted).toBe(true)
+  })
+
+  it('returns a token error with its recovery from every tool, figma_status included', async () => {
+    // Arrange - a bridge whose token file is unsafe
+    const bridge = new Bridge(() => Promise.reject(new Error('The token file is a symbolic link. Delete it.')), 0)
+    cleanups.push(() => bridge.close())
+    await bridge.start()
+    const client = await connect(bridge)
+
+    // Act
+    const results = await Promise.all([
+      client.callTool({ name: 'figma_status', arguments: {} }),
+      client.callTool({ name: 'figma_run_script', arguments: { code: 'return 1', timeoutSeconds: 1 } }),
+      client.callTool({ name: 'figma_export_png', arguments: { nodeId: '1:2', scale: 1, timeoutSeconds: 1 } }),
+    ])
+
+    // Assert
+    const message = 'The bridge could not load its token: The token file is a symbolic link. Delete it.'
+    expect(results.map((result) => [result.isError, parseText(result).error.message])).toStrictEqual([
+      [true, message],
+      [true, message],
+      [true, message],
+    ])
   })
 
   it('returns an export as an image with its size', async () => {

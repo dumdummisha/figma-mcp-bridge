@@ -2,7 +2,7 @@ import { type CallToolResult, McpServer } from '@modelcontextprotocol/server'
 import { z } from 'zod'
 
 import { type Bridge } from './bridge.js'
-import { BRIDGE_PORT, type CommandResult, MAX_TIMEOUT_MS } from './protocol.js'
+import { type CommandResult, MAX_TIMEOUT_MS } from './protocol.js'
 import { TOKEN_PATH } from './token.js'
 
 const SERVER_VERSION = '2.0.0'
@@ -45,7 +45,7 @@ const errorResult = (result: Extract<CommandResult, { ok: false }>): CallToolRes
   textResult({ error: result.error, logs: result.logs }, true)
 
 // serveStdio calls this once per client connection; the bridge is shared, so it is created once outside.
-export const createServer = (bridge: Pick<Bridge, 'role' | 'request' | 'sessions'>): McpServer => {
+export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpServer => {
   const server = new McpServer({ name: 'figma-mcp-bridge', version: SERVER_VERSION }, { instructions: INSTRUCTIONS })
 
   server.registerTool(
@@ -60,9 +60,14 @@ export const createServer = (bridge: Pick<Bridge, 'role' | 'request' | 'sessions
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
     async () => {
-      const sessions = await bridge.sessions()
+      const status = await bridge.status()
 
-      return textResult({ role: bridge.role, port: BRIDGE_PORT, tokenFile: TOKEN_PATH, sessions })
+      // A token the bridge cannot use stops it for good; every tool reports it, this one included.
+      if (status.role === 'unavailable') {
+        return textResult({ error: { message: status.error } }, true)
+      }
+
+      return textResult({ ...status, tokenFile: TOKEN_PATH })
     }
   )
 

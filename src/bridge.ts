@@ -570,48 +570,66 @@ class RemoteAgent {
 }
 
 type BridgeState =
-  { role: 'hub'; hub: Hub } | { role: 'agent'; agent: RemoteAgent } | { role: 'connecting'; lastError: string | null }
+  | { role: 'starting' }
+  | { role: 'unavailable'; error: string }
+  | { role: 'connecting'; lastError: string | null }
+  | { role: 'hub'; hub: Hub; port: number }
+  | { role: 'agent'; agent: RemoteAgent }
+
+export type BridgeStatus =
+  | { role: 'starting' }
+  | { role: 'unavailable'; error: string }
+  | { role: 'connecting'; port: number; lastError: string | null }
+  | { role: 'hub' | 'agent'; port: number; sessions: SessionInfo[] }
+
+const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 // Every MCP client (each Claude Code or OpenCode session) starts its own server process. The first to bind the port
 // becomes the hub that plugins connect to; the others connect to it as agents, and one of them takes over when the hub
 // exits.
 export class Bridge {
-  private state: BridgeState = { role: 'connecting', lastError: null }
-  private retryTimer: NodeJS.Timeout | null = null
+  private state: BridgeState = { role: 'starting' }
+  private retryTimer: NodeJS.Timeout | undefined
   // Aborted by close(), so a handshake still in flight ends at once instead of at its deadline.
   private readonly closing = new AbortController()
 
   constructor(
-    private readonly token: string,
+    private readonly loadToken: () => Promise<string>,
     private readonly port: number
   ) {}
 
-  get role(): BridgeState['role'] {
-    return this.state.role
-  }
-
+  // Loads the token, then joins or becomes the hub. A token that cannot be loaded leaves the bridge unavailable with
+  // the reason, and no listener starts.
   async start(): Promise<void> {
-    const hub = new Hub(this.token)
+    let token: string
 
     try {
-      await hub.listen(this.port)
+      token = await this.loadToken()
     } catch (error) {
-      if (hasCode(error, 'EADDRINUSE')) {
-        await this.join()
-        return
-      }
-
-      this.retry(error)
+      this.state = { role: 'unavailable', error: `The bridge could not load its token: ${messageOf(error)}` }
       return
     }
 
-    // close() ran while the port was being bound.
     if (this.closing.signal.aborted) {
-      await hub.close()
       return
     }
 
-    this.state = { role: 'hub', hub }
+    this.state = { role: 'connecting', lastError: null }
+    await this.elect(token)
+  }
+
+  status(): Promise<BridgeStatus> {
+    switch (this.state.role) {
+      case 'starting':
+      case 'unavailable':
+        return Promise.resolve(this.state)
+      case 'connecting':
+        return Promise.resolve({ role: 'connecting', port: this.port, lastError: this.state.lastError })
+      case 'hub':
+        return Promise.resolve({ role: 'hub', port: this.state.port, sessions: this.state.hub.sessions() })
+      case 'agent':
+        return this.state.agent.sessions().then((sessions) => ({ role: 'agent', port: this.port, sessions }))
+    }
   }
 
   request(session: string | null, command: Command, timeoutMs: number, signal: AbortSignal): Promise<CommandResult> {
@@ -619,31 +637,26 @@ export class Bridge {
       return Promise.resolve(notSent('The request was cancelled'))
     }
 
-    if (this.state.role === 'connecting') {
-      const detail = this.state.lastError === null ? '' : `: ${this.state.lastError}`
+    switch (this.state.role) {
+      case 'starting':
+        return Promise.resolve(notSent('The bridge is still loading its token; try again in a moment'))
+      case 'unavailable':
+        return Promise.resolve(failure(this.state.error))
+      case 'connecting': {
+        const detail = this.state.lastError === null ? '' : `: ${this.state.lastError}`
 
-      return Promise.resolve(notSent(`The bridge is not connected yet${detail}`))
+        return Promise.resolve(notSent(`The bridge is not connected yet${detail}`))
+      }
+      case 'hub':
+        return this.state.hub.request(session, command, timeoutMs, signal)
+      case 'agent':
+        return this.state.agent.request(session, command, timeoutMs, signal)
     }
-
-    return this.state.role === 'hub'
-      ? this.state.hub.request(session, command, timeoutMs, signal)
-      : this.state.agent.request(session, command, timeoutMs, signal)
-  }
-
-  sessions(): Promise<SessionInfo[]> {
-    if (this.state.role === 'connecting') {
-      return Promise.resolve([])
-    }
-
-    return this.state.role === 'hub' ? Promise.resolve(this.state.hub.sessions()) : this.state.agent.sessions()
   }
 
   async close(): Promise<void> {
     this.closing.abort()
-
-    if (this.retryTimer !== null) {
-      clearTimeout(this.retryTimer)
-    }
+    clearTimeout(this.retryTimer)
 
     if (this.state.role === 'hub') {
       await this.state.hub.close()
@@ -654,13 +667,38 @@ export class Bridge {
     }
   }
 
-  private async join(): Promise<void> {
+  private async elect(token: string): Promise<void> {
+    const hub = new Hub(token)
+    let port: number
+
+    try {
+      port = await hub.listen(this.port)
+    } catch (error) {
+      if (hasCode(error, 'EADDRINUSE')) {
+        await this.join(token)
+        return
+      }
+
+      this.retry(token, error)
+      return
+    }
+
+    // close() ran while the port was being bound.
+    if (this.closing.signal.aborted) {
+      await hub.close()
+      return
+    }
+
+    this.state = { role: 'hub', hub, port }
+  }
+
+  private async join(token: string): Promise<void> {
     let agent: RemoteAgent
 
     try {
-      agent = await RemoteAgent.connect(this.port, this.token, this.closing.signal)
+      agent = await RemoteAgent.connect(this.port, token, this.closing.signal)
     } catch (error) {
-      this.retry(error)
+      this.retry(token, error)
       return
     }
 
@@ -671,16 +709,15 @@ export class Bridge {
     }
 
     this.state = { role: 'agent', agent }
-    agent.onClose(() => this.retry(new Error('Lost the connection to the bridge hub')))
+    agent.onClose(() => this.retry(token, new Error('Lost the connection to the bridge hub')))
   }
 
-  private retry(error: unknown): void {
-    this.state = { role: 'connecting', lastError: error instanceof Error ? error.message : String(error) }
-
+  private retry(token: string, error: unknown): void {
     if (this.closing.signal.aborted) {
       return
     }
 
-    this.retryTimer = setTimeout(() => void this.start(), RECONNECT_DELAY_MS)
+    this.state = { role: 'connecting', lastError: messageOf(error) }
+    this.retryTimer = setTimeout(() => void this.elect(token), RECONNECT_DELAY_MS)
   }
 }

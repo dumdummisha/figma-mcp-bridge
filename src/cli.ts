@@ -1,35 +1,35 @@
 #!/usr/bin/env node
-import { serveStdio } from '@modelcontextprotocol/server/stdio'
+import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 
 import { Bridge } from './bridge.js'
 import { BRIDGE_PORT } from './protocol.js'
 import { createServer, SERVE_OPTIONS } from './server.js'
 import { loadToken, TOKEN_DIRECTORY } from './token.js'
 
-const main = async (): Promise<void> => {
-  const bridge = new Bridge(await loadToken(TOKEN_DIRECTORY), BRIDGE_PORT)
-  // The MCP connection comes up at once; until the bridge has joined or become the hub, the tools say it is connecting.
-  const handle = serveStdio(() => createServer(bridge), SERVE_OPTIONS)
-  void bridge.start()
+// The MCP connection and the shutdown handlers come first, so discovery never waits on the filesystem; until the
+// token is loaded and the bridge has joined or become the hub, the tools say what it is waiting for.
+const bridge = new Bridge(() => loadToken(TOKEN_DIRECTORY), BRIDGE_PORT)
+const transport = new StdioServerTransport()
+const handle = serveStdio(() => createServer(bridge), { ...SERVE_OPTIONS, transport })
+let isShuttingDown = false
 
-  let isShuttingDown = false
-
-  // Handle EOF and signals once; closing the hub frees the port for the next session to take over.
-  const shutdown = (): void => {
-    if (isShuttingDown) {
-      return
-    }
-
-    isShuttingDown = true
-    void Promise.all([handle.close(), bridge.close()]).then(() => process.exit(0))
+// Handle EOF and signals once; closing the hub frees the port for the next session to take over.
+const shutdown = (): void => {
+  if (isShuttingDown) {
+    return
   }
 
-  process.stdin.on('close', shutdown)
-  process.on('SIGINT', shutdown)
-  process.on('SIGTERM', shutdown)
+  isShuttingDown = true
+  void Promise.all([handle.close(), bridge.close()]).then(() => process.exit(0))
 }
 
-main().catch((error: unknown) => {
-  process.stderr.write(`figma-mcp-bridge failed to start: ${error instanceof Error ? error.message : String(error)}\n`)
-  process.exit(1)
-})
+// The transport closes itself on stdin's end or close, a stdout write error and a read buffer overflow; serveStdio
+// sets onclose for its own teardown, so the process shutdown is chained after it.
+const closeConnection = transport.onclose
+transport.onclose = () => {
+  closeConnection?.()
+  shutdown()
+}
+process.on('SIGINT', shutdown)
+process.on('SIGTERM', shutdown)
+void bridge.start()

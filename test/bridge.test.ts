@@ -55,7 +55,7 @@ const startHub = async (): Promise<{ hub: Hub; port: number }> => {
 }
 
 const startBridge = async (port: number): Promise<Bridge> => {
-  const bridge = new Bridge(TOKEN, port)
+  const bridge = new Bridge(() => Promise.resolve(TOKEN), port)
   await bridge.start()
   cleanups.push(() => bridge.close())
 
@@ -458,7 +458,7 @@ describe('Bridge', () => {
 
     const throughHub = await second.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
     await first.close()
-    await expect.poll(() => second.role, { timeout: TIMEOUT_MS }).toBe('hub')
+    await expect.poll(async () => (await second.status()).role, { timeout: TIMEOUT_MS }).toBe('hub')
 
     expect(throughHub).toEqual({ ok: true, value: 'done', logs: [] })
   })
@@ -539,7 +539,7 @@ describe('Bridge', () => {
     const bridge = await startBridge(port)
     const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
-    expect(bridge.role).toBe('connecting')
+    expect((await bridge.status()).role).toBe('connecting')
     expect(result.ok ? null : result.error.message).toContain('could not prove it knows the bridge token')
     expect(JSON.stringify(hellos)).not.toContain(TOKEN)
   })
@@ -558,6 +558,49 @@ describe('Bridge', () => {
     // The handshake deadline, plus as long again for the attempt to be recorded.
     HANDSHAKE_TIMEOUT_MS * 2
   )
+})
+
+describe('Bridge startup', () => {
+  it('opens no listener and reports why when the token cannot be loaded', async () => {
+    // Arrange
+    const port = await freePort()
+    const bridge = new Bridge(() => Promise.reject(new Error('The token file is a symbolic link.')), port)
+    cleanups.push(() => bridge.close())
+
+    // Act
+    await bridge.start()
+    const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
+
+    // Assert
+    expect(await bridge.status()).toStrictEqual({
+      role: 'unavailable',
+      error: 'The bridge could not load its token: The token file is a symbolic link.',
+    })
+    expect(result.ok ? null : result.error.message).toBe(
+      'The bridge could not load its token: The token file is a symbolic link.'
+    )
+    await new Promise<void>((resolve, reject) => {
+      const probe = createServer()
+      probe.once('error', reject)
+      probe.listen(port, '127.0.0.1', () => probe.close(() => resolve()))
+    })
+  })
+
+  it('says it is starting while the token is loading', async () => {
+    // Arrange
+    const bridge = new Bridge(() => new Promise<string>(() => undefined), 0)
+    cleanups.push(() => bridge.close())
+    void bridge.start()
+
+    // Act
+    const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
+
+    // Assert
+    expect(await bridge.status()).toStrictEqual({ role: 'starting' })
+    expect(result.ok ? null : result.error.message).toBe(
+      'The bridge is still loading its token; try again in a moment. The command was not sent to Figma.'
+    )
+  })
 })
 
 describe('Plugin contract', () => {
