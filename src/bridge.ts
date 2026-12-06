@@ -133,9 +133,7 @@ export class Hub {
   })
   private readonly servers: Server[] = []
 
-  constructor(private readonly token: string) {
-    this.sockets.on('connection', (socket) => this.accept(socket))
-  }
+  constructor(private readonly token: string) {}
 
   // Binds 127.0.0.1 first (port 0 picks a free port), then ::1 on the same port. A host without IPv6 loopback has
   // no ::1 for anyone to listen on, so 127.0.0.1 alone is complete there. Any other failure, EADDRINUSE included,
@@ -203,7 +201,7 @@ export class Hub {
   private createServer(): Server {
     const server = createServer((_request, response) => response.writeHead(426).end())
     server.on('upgrade', (request, socket, head) =>
-      this.sockets.handleUpgrade(request, socket, head, (client) => this.sockets.emit('connection', client, request))
+      this.sockets.handleUpgrade(request, socket, head, (client) => this.accept(client))
     )
 
     return server
