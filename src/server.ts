@@ -84,8 +84,9 @@ export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpSer
       title: 'Connected Figma files',
       description:
         'List the Figma files connected through the Figma MCP Bridge plugin, with the session to pass to the other ' +
-        'tools. A file connects when the plugin runs in it (Plugins › Development › Figma MCP Bridge in the Figma ' +
-        'desktop app).',
+        'tools, or say why none is connected and what to do. A file connects when the plugin runs in it (Plugins › ' +
+        'Development › Figma MCP Bridge in the Figma desktop app); its name is the one it had when the plugin ' +
+        'connected.',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },

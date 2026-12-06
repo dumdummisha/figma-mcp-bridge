@@ -80,7 +80,7 @@
   const detail = document.getElementById('detail')
   const form = document.getElementById('form')
   const tokenInput = document.getElementById('token')
-  let file = null
+  let isInitialized = false
   // The current connection attempt. `phase` moves challenge -> proving -> welcome -> registering -> registered;
   // requests are relayed only once the hub has proved itself and registered this file.
   let connection = null
@@ -129,7 +129,15 @@
     abandon()
 
     const socket = new WebSocket(SERVER_URL)
-    const current = { socket, phase: 'challenge', clientNonce: null, hubProof: null, failure: null, deadline: null }
+    const current = {
+      socket,
+      phase: 'challenge',
+      clientNonce: null,
+      hubProof: null,
+      file: null,
+      failure: null,
+      deadline: null,
+    }
     connection = current
     current.deadline = setTimeout(() => {
       current.failure = `The program on port ${PORT} did not complete the handshake in time.`
@@ -158,7 +166,7 @@
         }
 
         current.phase = 'registering'
-        socket.send(JSON.stringify({ type: 'register', file }))
+        socket.send(JSON.stringify({ type: 'register', file: current.file }))
         return
       }
 
@@ -166,7 +174,7 @@
         current.phase = 'registered'
         clearTimeout(current.deadline)
         form.hidden = true
-        show('connected', 'Connected', `${file.name}: agents can edit this file while this window is open.`)
+        show('connected', 'Connected', `${current.file.name}: agents can edit this file while this window is open.`)
         return
       }
 
@@ -248,11 +256,17 @@
     toSandbox({ type: 'saveToken', token })
   }
 
+  const isFile = (file) =>
+    typeof file === 'object' &&
+    file !== null &&
+    typeof file.name === 'string' &&
+    (file.key === null || typeof file.key === 'string')
+
   const isProof = (message) =>
     connection !== null &&
     connection.phase === 'proving' &&
     message.clientNonce === connection.clientNonce &&
-    ((HEX_SECRET.test(message.proof) && HEX_SECRET.test(message.hubProof)) ||
+    ((HEX_SECRET.test(message.proof) && HEX_SECRET.test(message.hubProof) && isFile(message.file)) ||
       (message.proof === null && message.hubProof === null))
 
   // Figma delivers the sandbox's messages without the parent window as their source (measured in Figma desktop), so
@@ -264,8 +278,8 @@
       return
     }
 
-    if (message.type === 'init' && file === null && typeof message.file === 'object' && message.file !== null) {
-      file = message.file
+    if (message.type === 'init' && !isInitialized) {
+      isInitialized = true
 
       if (message.hasToken === true) {
         connect()
@@ -293,7 +307,7 @@
       return
     }
 
-    if (message.type === 'tokenSaved' && file !== null) {
+    if (message.type === 'tokenSaved' && isInitialized) {
       form.hidden = true
       connect()
       return
@@ -309,6 +323,7 @@
 
       connection.phase = 'welcome'
       connection.hubProof = message.hubProof
+      connection.file = message.file
 
       if (connection.socket.readyState === WebSocket.OPEN) {
         connection.socket.send(

@@ -137,11 +137,13 @@ const prove = async (hubNonce: string, clientNonce: string): Promise<void> => {
     return
   }
 
+  // The file is read at every connection attempt, so a registration carries the file's current name.
   figma.ui.postMessage({
     type: 'proof',
     clientNonce,
     proof: hmacSha256Hex(token, `plugin\n${hubNonce}\n${clientNonce}`),
     hubProof: hmacSha256Hex(token, `hub\n${hubNonce}\n${clientNonce}`),
+    file: { key: figma.fileKey ?? null, name: figma.root.name },
   })
 }
 
@@ -210,12 +212,6 @@ figma.ui.onmessage = async (message: unknown) => {
 }
 
 readToken().then(
-  (token) => {
-    figma.ui.postMessage({
-      type: 'init',
-      hasToken: token !== null,
-      file: { key: figma.fileKey ?? null, name: figma.root.name },
-    })
-  },
+  (token) => figma.ui.postMessage({ type: 'init', hasToken: token !== null }),
   (error: unknown) => figma.ui.postMessage({ type: 'storageError', message: describeError(error).message })
 )
