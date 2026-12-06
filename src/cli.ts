@@ -3,14 +3,17 @@ import { serveStdio, StdioServerTransport } from '@modelcontextprotocol/server/s
 
 import { Bridge } from './bridge.js'
 import { BRIDGE_PORT } from './protocol.js'
-import { createServer, SERVE_OPTIONS } from './server.js'
+import { createServer, loadServedSkills, SERVE_OPTIONS } from './server.js'
 import { loadToken, TOKEN_DIRECTORY } from './token.js'
 
-// The MCP connection and the shutdown handlers come first, so discovery never waits on the filesystem; until the
-// token is loaded and the bridge has joined or become the hub, the tools say what it is waiting for.
+// The guide ships in the package and every connection's server attaches it, so it is loaded before serving.
+const skills = await loadServedSkills()
+
+// The MCP connection and the shutdown handlers come next, so discovery never waits on the token; until the token is
+// loaded and the bridge has joined or become the hub, the tools say what it is waiting for.
 const bridge = new Bridge((signal) => loadToken(TOKEN_DIRECTORY, signal), BRIDGE_PORT)
 const transport = new StdioServerTransport()
-const handle = serveStdio(() => createServer(bridge), { ...SERVE_OPTIONS, transport })
+const handle = serveStdio(() => createServer(bridge, skills), { ...SERVE_OPTIONS, transport })
 let isShuttingDown = false
 
 // Handle EOF and signals once; closing the hub frees the port for the next session to take over.

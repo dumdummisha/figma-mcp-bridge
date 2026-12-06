@@ -1,7 +1,7 @@
 // Drives the built CLI over real stdio. Run it with `pnpm test:smoke`, which builds dist/cli.js first.
 import { type ChildProcessByStdio, spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -13,6 +13,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { describe, expect, it, onTestFinished } from 'vitest'
 
 import { BRIDGE_PORT } from '../src/protocol.js'
+import { SKILL_URI } from '../src/server.js'
 import { hasCode } from '../src/token.js'
 
 // Antigravity, the strictest measured client, sends SIGKILL about 300 ms after closing stdin (develop-mcp-servers,
@@ -99,5 +100,14 @@ describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI 
       expect(elapsed).toBeLessThan(SHUTDOWN_BUDGET_MS)
     }
     expect(await isPortFree()).toBe(true)
+  })
+
+  it('serves the guide from the skills folder beside dist', async () => {
+    const { client } = await startCli()
+    const guide = await readFile('skills/figma-bridge/SKILL.md', 'utf8')
+
+    const { contents } = await client.readResource({ uri: SKILL_URI })
+
+    expect(contents).toStrictEqual([{ uri: SKILL_URI, mimeType: 'text/markdown', text: guide }])
   })
 })

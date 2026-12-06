@@ -1,13 +1,22 @@
 import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 import { Client, InMemoryTransport, ReadBuffer } from '@modelcontextprotocol/client'
+import { SkillsClient } from '@modelcontextprotocol/client/ext/skills'
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { Bridge, type BridgeStatus } from '../src/bridge.js'
 import { BRIDGE_PORT, type Command, type CommandResult } from '../src/protocol.js'
-import { createServer, MAX_LINE_BYTES, SERVE_OPTIONS } from '../src/server.js'
+import {
+  createServer,
+  loadServedSkills,
+  MAX_LINE_BYTES,
+  SERVE_OPTIONS,
+  SKILL_URI,
+  SKILLS_DIRECTORY,
+} from '../src/server.js'
 import { TOKEN_PATH } from '../src/token.js'
 
 interface IRecordedRequest {
@@ -15,6 +24,10 @@ interface IRecordedRequest {
   command: Command
   timeoutMs: number
 }
+
+// The guide as shipped, read once like the CLI does; the catalog is shared by every connection.
+const skills = await loadServedSkills()
+const GUIDE_TEXT = readFileSync(join(SKILLS_DIRECTORY, 'figma-bridge', 'SKILL.md'), 'utf8')
 
 const cleanups: (() => Promise<void>)[] = []
 
@@ -52,7 +65,7 @@ const connect = async (
     sent.push(`${JSON.stringify(message)}\n`)
     return send(message, options)
   }
-  const handle = serveStdio(() => createServer(bridge), { ...SERVE_OPTIONS, transport: serverTransport })
+  const handle = serveStdio(() => createServer(bridge, skills), { ...SERVE_OPTIONS, transport: serverTransport })
   const client = new Client({ name: 'test', version: '1.0.0' }, { versionNegotiation: { mode } })
 
   cleanups.push(async () => {
@@ -83,14 +96,52 @@ describe('createServer', () => {
 
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
     expect(client.getServerVersion()?.version).toBe(version)
-    // 512 characters is this server's brevity target for instructions.
+    // 512 characters is this server's brevity target for instructions; the full guide is the skill they name.
     expect(client.getInstructions()).toContain('figma_status')
+    expect(client.getInstructions()).toContain(SKILL_URI)
     expect(client.getInstructions()?.length).toBeLessThanOrEqual(512)
     expect(tools.map((tool) => [tool.name, tool.annotations])).toStrictEqual([
       ['figma_status', { readOnlyHint: true, openWorldHint: false }],
       ['figma_run_script', { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }],
       ['figma_export_png', { readOnlyHint: true, openWorldHint: false }],
     ])
+  })
+
+  it('loads the guide from the skills directory', () => {
+    expect(skills.entries.map((skill) => [skill.uri, skill.frontmatter.name])).toStrictEqual([
+      [SKILL_URI, 'figma-bridge'],
+    ])
+  })
+
+  it('serves the guide through the skills extension', async () => {
+    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
+    const skillsClient = new SkillsClient(client)
+
+    const listing = await skillsClient.list()
+    const [entry] = listing.skills
+    const guide = entry === undefined ? undefined : await skillsClient.read(entry)
+
+    expect(skillsClient.supported).toBe(true)
+    expect(listing.skills.map((skill) => skill.uri)).toStrictEqual([SKILL_URI])
+    expect(guide).toMatchObject({ uri: SKILL_URI, text: GUIDE_TEXT, verified: true })
+  })
+
+  it('lists the guide as a resource that resources/read returns whole', async () => {
+    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
+
+    const { resources } = await client.listResources()
+    const { contents } = await client.readResource({ uri: SKILL_URI })
+
+    expect(resources).toStrictEqual([
+      {
+        uri: SKILL_URI,
+        name: 'figma-bridge',
+        description: skills.entries[0]?.frontmatter.description,
+        mimeType: 'text/markdown',
+        size: Buffer.byteLength(GUIDE_TEXT),
+      },
+    ])
+    expect(contents).toStrictEqual([{ uri: SKILL_URI, mimeType: 'text/markdown', text: GUIDE_TEXT }])
   })
 
   it('refuses a client that speaks only the 2025 handshake with the unsupported-protocol error', async () => {

@@ -22,6 +22,8 @@ Each running plugin window executes one command at a time; a second one fails as
 
 Scripts run with dynamic page loading, so use `figma.getNodeByIdAsync`, `figma.setCurrentPageAsync` and `page.loadAsync()` before reading another page, and `figma.loadFontAsync` before editing text.
 
+Agents get the full usage guide from the server itself: [`skills/figma-bridge/SKILL.md`](skills/figma-bridge/SKILL.md), served through the MCP Skills extension and as the resource `skill://figma-bridge/SKILL.md`, which the server instructions name. Claude Code reads it with its MCP resource tool; OpenCode 2.4.5 also loads it as the skill `figma-bridge:figma-bridge` when `"experimental": { "mcp_skills": true }` is set. Update it with any change to the tools' behaviour or limits.
+
 ## Setup
 
 Requires macOS or Linux (the token file relies on POSIX permissions), Node 20 or later to run the server (`engines.node` in `package.json`, matching the MCP SDK), pnpm and the Figma desktop app (development plugins cannot be imported in the browser).
