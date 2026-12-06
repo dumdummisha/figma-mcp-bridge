@@ -1,0 +1,51 @@
+{
+  "name": "figma-mcp-bridge",
+  "version": "1.0.0",
+  "description": "MCP server that lets AI agents edit Figma files through a local development plugin, with no MCP call quota",
+  "scripts": {
+    "build": "tsc -p tsconfig.json && esbuild plugin/src/code.ts --bundle --target=es2017 --outfile=plugin/dist/code.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.plugin.json",
+    "test": "vitest run",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "keywords": [
+    "figma",
+    "mcp",
+    "model-context-protocol",
+    "figma-plugin"
+  ],
+  "author": "Michal Jarnot",
+  "license": "MIT",
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.26.0",
+      "onFail": "download"
+    }
+  },
+  "packageManager": "pnpm@12.26.0",
+  "type": "module",
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "ws": "^8.23.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@figma/plugin-typings": "^1.143.0",
+    "@types/node": "^26.6.11",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.28.2",
+    "prettier": "^3.10.2",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "private": true,
+  "bin": {
+    "figma-mcp-bridge": "dist/cli.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/developer239/figma-mcp-bridge.git"
+  }
+}

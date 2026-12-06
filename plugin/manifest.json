@@ -1,0 +1,15 @@
+{
+  "name": "Figma MCP Bridge",
+  "id": "figma-mcp-bridge-development",
+  "api": "1.0.0",
+  "main": "dist/code.js",
+  "ui": "ui.html",
+  "editorType": ["figma"],
+  "documentAccess": "dynamic-page",
+  "enablePrivatePluginApi": true,
+  "networkAccess": {
+    "allowedDomains": ["none"],
+    "devAllowedDomains": ["http://localhost:38547", "ws://localhost:38547"],
+    "reasoning": "Connects only to the Figma MCP Bridge server on this computer."
+  }
+}

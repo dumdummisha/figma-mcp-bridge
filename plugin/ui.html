@@ -1,0 +1,156 @@
+<style>
+  body {
+    margin: 0;
+    padding: 12px;
+    font:
+      12px/16px Inter,
+      system-ui,
+      sans-serif;
+    color: var(--figma-color-text);
+    background: var(--figma-color-bg);
+  }
+  #status {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    font-weight: 600;
+  }
+  #dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--figma-color-icon-tertiary);
+  }
+  #dot[data-state='connected'] {
+    background: var(--figma-color-icon-success);
+  }
+  #dot[data-state='error'] {
+    background: var(--figma-color-icon-danger);
+  }
+  #detail {
+    margin: 6px 0 10px;
+    color: var(--figma-color-text-secondary);
+  }
+  form {
+    display: flex;
+    gap: 6px;
+  }
+  form[hidden] {
+    display: none;
+  }
+  input {
+    flex: 1;
+    min-width: 0;
+    padding: 4px 6px;
+    font: inherit;
+    color: inherit;
+    background: var(--figma-color-bg-secondary);
+    border: 1px solid var(--figma-color-border);
+  }
+  button {
+    font: inherit;
+    padding: 4px 10px;
+  }
+</style>
+<div id="status"><span id="dot"></span><span id="title">Starting</span></div>
+<div id="detail"></div>
+<form id="form" hidden>
+  <input id="token" type="password" placeholder="Paste the bridge token" aria-label="Bridge token" autocomplete="off" />
+  <button type="submit">Save</button>
+</form>
+<script>
+  // Must match BRIDGE_PORT in src/protocol.ts and devAllowedDomains in manifest.json.
+  const PORT = 38547
+  // Retrying a refused localhost connection is cheap; a second keeps the gap short after the server restarts.
+  const RECONNECT_MS = 1000
+  // Close codes the hub sends (src/bridge.ts).
+  const CLOSE_UNAUTHORIZED = 4001
+  const CLOSE_REPLACED = 4002
+
+  const dot = document.getElementById('dot')
+  const title = document.getElementById('title')
+  const detail = document.getElementById('detail')
+  const form = document.getElementById('form')
+  const tokenInput = document.getElementById('token')
+  let token = null
+  let file = null
+  let socket = null
+
+  const show = (state, heading, text) => {
+    dot.dataset.state = state
+    title.textContent = heading
+    detail.textContent = text
+  }
+
+  const connect = () => {
+    socket = new WebSocket(`ws://localhost:${PORT}`)
+    socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', role: 'plugin', token, file }))
+    socket.onmessage = (event) => {
+      const message = JSON.parse(event.data)
+
+      if (message.type === 'welcome') {
+        show('connected', 'Connected', `${file.name}: agents can edit this file while this window is open.`)
+        return
+      }
+
+      if (message.type === 'request') {
+        parent.postMessage({ pluginMessage: message }, '*')
+      }
+    }
+    socket.onclose = (event) => {
+      if (event.code === CLOSE_UNAUTHORIZED) {
+        show('error', 'Token rejected', 'Paste the token from ~/.figma-mcp-bridge/token.')
+        form.hidden = false
+        return
+      }
+
+      if (event.code === CLOSE_REPLACED) {
+        show('error', 'Replaced', 'A newer bridge window for this file took over. Close this one.')
+        return
+      }
+
+      show('waiting', 'Waiting for the MCP server', 'Start an agent session that has figma-mcp-bridge configured.')
+      setTimeout(connect, RECONNECT_MS)
+    }
+  }
+
+  form.onsubmit = (event) => {
+    event.preventDefault()
+    token = tokenInput.value.trim()
+
+    if (token.length === 0) {
+      return
+    }
+
+    tokenInput.value = ''
+    form.hidden = true
+    parent.postMessage({ pluginMessage: { type: 'saveToken', token } }, '*')
+    connect()
+  }
+
+  window.onmessage = (event) => {
+    const message = event.data.pluginMessage
+
+    if (message === undefined) {
+      return
+    }
+
+    if (message.type === 'init') {
+      file = message.file
+
+      if (message.token === null) {
+        show('error', 'Token needed', 'Paste the token from ~/.figma-mcp-bridge/token.')
+        form.hidden = false
+        return
+      }
+
+      token = message.token
+      connect()
+      return
+    }
+
+    if (message.type === 'response' && socket !== null && socket.readyState === WebSocket.OPEN) {
+      socket.send(JSON.stringify(message))
+    }
+  }
+</script>
