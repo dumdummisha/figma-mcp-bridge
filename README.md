@@ -76,7 +76,7 @@ From Figma:
 From the bridge:
 
 - A WebSocket message is capped at 100 MiB (the `ws` library's default, `MAX_MESSAGE_BYTES` in `src/protocol.ts`, repeated in `plugin/ui.html`). The plugin refuses to send a larger result and says whether the command finished.
-- Each MCP response must fit in one stdio line of the MCP SDK client (its 10 MiB read buffer less a 64 KiB margin, in `src/server.ts`). A larger export comes back as an error naming the node, to export at a smaller scale; a larger script result as an error saying the script ran, to return less.
+- Each MCP response must fit in one stdio line of the MCP SDK client (its 10 MiB read buffer less a 64 KiB margin, in `src/server.ts`). A larger export comes back as an error saying to export at a smaller scale; a larger script result as an error saying the script ran, to return less.
 
 From the caller:
 
