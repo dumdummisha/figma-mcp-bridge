@@ -627,9 +627,38 @@ describe('Bridge startup', () => {
     expect(silent.connections()).toBe(0)
   })
 
+  it('aborts an in-flight token load on close and waits for it to finish', async () => {
+    // Arrange - a load the test settles
+    let finish = (_token: string): void => undefined
+    let loadSignal: AbortSignal | undefined
+    const bridge = new Bridge((signal) => {
+      loadSignal = signal
+      return new Promise((resolve) => (finish = resolve))
+    }, 0)
+    void bridge.start()
+    let isClosed = false
+
+    // Act
+    const closing = bridge.close().then(() => (isClosed = true))
+    await new Promise((resolve) => setImmediate(resolve))
+    const wasClosedBeforeLoadEnded = isClosed
+    finish(TOKEN)
+    await closing
+
+    // Assert
+    expect(loadSignal?.aborted).toBe(true)
+    expect(wasClosedBeforeLoadEnded).toBe(false)
+    expect((await bridge.status(UNCANCELLED)).role).toBe('starting')
+  })
+
   it('says it is starting while the token is loading', async () => {
     // Arrange
-    const bridge = new Bridge(() => new Promise<string>(() => undefined), 0)
+    // A load that ends only when the bridge closes, as a load must.
+    const bridge = new Bridge(
+      (signal) =>
+        new Promise<string>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
+      0
+    )
     cleanups.push(() => bridge.close())
     void bridge.start()
 

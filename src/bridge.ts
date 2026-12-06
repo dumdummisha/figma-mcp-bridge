@@ -618,18 +618,24 @@ export class Bridge {
   // Aborted by close(), so a handshake still in flight ends at once instead of at its deadline.
   private readonly closing = new AbortController()
 
+  // Settles once an in-flight token load has finished, its temporary-file cleanup included.
+  private loading: Promise<unknown> = Promise.resolve()
+
   constructor(
-    private readonly loadToken: () => Promise<string>,
+    private readonly loadToken: (signal: AbortSignal) => Promise<string>,
     private readonly port: number
   ) {}
 
   // Loads the token, then joins or becomes the hub. A token that cannot be loaded leaves the bridge unavailable with
   // the reason, and no listener starts.
   async start(): Promise<void> {
+    const loading = this.loadToken(this.closing.signal)
     let token: string
 
+    this.loading = loading.catch(() => undefined)
+
     try {
-      token = await this.loadToken()
+      token = await loading
     } catch (error) {
       this.state = { role: 'unavailable', error: `The bridge could not load its token: ${messageOf(error)}` }
       return
@@ -693,6 +699,7 @@ export class Bridge {
   async close(): Promise<void> {
     this.closing.abort()
     clearTimeout(this.retryTimer)
+    await this.loading
 
     if (this.state.role === 'hub') {
       await this.state.hub.close()

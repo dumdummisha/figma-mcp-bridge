@@ -8,7 +8,7 @@ import { loadToken, TOKEN_DIRECTORY } from './token.js'
 
 // The MCP connection and the shutdown handlers come first, so discovery never waits on the filesystem; until the
 // token is loaded and the bridge has joined or become the hub, the tools say what it is waiting for.
-const bridge = new Bridge(() => loadToken(TOKEN_DIRECTORY), BRIDGE_PORT)
+const bridge = new Bridge((signal) => loadToken(TOKEN_DIRECTORY, signal), BRIDGE_PORT)
 const transport = new StdioServerTransport()
 const handle = serveStdio(() => createServer(bridge), { ...SERVE_OPTIONS, transport })
 let isShuttingDown = false

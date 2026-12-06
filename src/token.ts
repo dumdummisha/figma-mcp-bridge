@@ -20,15 +20,38 @@ const recovery = (directory: string): string =>
   `Stop every agent session that runs figma-mcp-bridge (each keeps the token it read), delete ${directory} to have ` +
   'a new token created, then paste the new token into the Figma plugin.'
 
-// The token is created once and kept, because the plugin stores it in Figma after it is pasted in; a new token on
-// every start would mean pasting it again after every restart.
-export const loadToken = async (directory: string): Promise<string> => {
-  const path = join(directory, 'token')
-  await mkdir(directory, { recursive: true, mode: 0o700 })
-  assertPrivate(await lstat(directory), directory, 'directory', directory)
-  await assertNoAccessList(directory, directory)
+// An ordinary filesystem failure names the step that failed, so the user knows what to correct; the bridge reads the
+// token only when it starts, so the correction takes effect after a restart.
+const failedStep = (description: string, error: unknown): Error =>
+  new Error(
+    `${description} failed: ${error instanceof Error ? error.message : String(error)}. Correct that, then restart ` +
+      'the agent session so the bridge loads its token again.',
+    { cause: error }
+  )
 
-  const existing = await readToken(directory, path)
+const step = async <T>(description: string, run: () => Promise<T>): Promise<T> => {
+  try {
+    return await run()
+  } catch (error) {
+    throw failedStep(description, error)
+  }
+}
+
+// The token is created once and kept, because the plugin stores it in Figma after it is pasted in; a new token on
+// every start would mean pasting it again after every restart. Aborting `signal` stops the access list check's child
+// process; a temporary file this load created is still removed before it settles.
+export const loadToken = async (directory: string, signal: AbortSignal): Promise<string> => {
+  const path = join(directory, 'token')
+  await step(`Creating the token folder ${directory}`, () => mkdir(directory, { recursive: true, mode: 0o700 }))
+  assertPrivate(
+    await step(`Reading the token folder ${directory}`, () => lstat(directory)),
+    directory,
+    'directory',
+    directory
+  )
+  await assertNoAccessList(directory, directory, signal)
+
+  const existing = await readToken(directory, path, signal)
 
   if (existing !== null) {
     return existing
@@ -39,32 +62,39 @@ export const loadToken = async (directory: string): Promise<string> => {
   // once the loser reads the winner's file.
   const token = randomBytes(TOKEN_BYTES).toString('hex')
   const temporary = join(directory, `token.${randomBytes(8).toString('hex')}.tmp`)
-  const file = await open(temporary, 'wx', 0o600)
+  const file = await step(`Creating a temporary token file in ${directory}`, () => open(temporary, 'wx', 0o600))
 
-  // The exclusive open made the temporary file this session's own, so it is removed however publishing ends.
+  // The exclusive open made the temporary file this load's own, so it is removed however publishing ends.
   try {
-    await file.writeFile(`${token}\n`).finally(() => file.close())
-    await link(temporary, path)
-  } catch (error) {
-    if (!hasCode(error, 'EEXIST')) {
-      throw error
+    await step(`Writing the token to ${temporary}`, () => file.writeFile(`${token}\n`).finally(() => file.close()))
+    const isPublished = await link(temporary, path).then(
+      () => true,
+      (error: unknown) => {
+        if (hasCode(error, 'EEXIST')) {
+          return false
+        }
+
+        throw failedStep(`Publishing the token file ${path}`, error)
+      }
+    )
+
+    if (isPublished) {
+      return token
     }
-
-    const winner = await readToken(directory, path)
-
-    if (winner === null) {
-      throw new Error(`The token file ${path} disappeared while it was being created. ${recovery(directory)}`)
-    }
-
-    return winner
   } finally {
-    await unlink(temporary)
+    await step(`Removing the temporary token file ${temporary}`, () => unlink(temporary))
   }
 
-  return token
+  const winner = await readToken(directory, path, signal)
+
+  if (winner === null) {
+    throw new Error(`The token file ${path} disappeared while it was being created. ${recovery(directory)}`)
+  }
+
+  return winner
 }
 
-const readToken = async (directory: string, path: string): Promise<string | null> => {
+const readToken = async (directory: string, path: string, signal: AbortSignal): Promise<string | null> => {
   let handle
 
   try {
@@ -80,14 +110,13 @@ const readToken = async (directory: string, path: string): Promise<string | null
       throw new Error(`The token file ${path} is a symbolic link. ${recovery(directory)}`)
     }
 
-    throw error
+    throw failedStep(`Opening the token file ${path}`, error)
   }
 
   try {
-    const stats = await handle.stat()
-    assertPrivate(stats, path, 'file', directory)
-    await assertNoAccessList(path, directory)
-    const token = (await handle.readFile('utf8')).trim()
+    assertPrivate(await step(`Reading the token file ${path}`, () => handle.stat()), path, 'file', directory)
+    await assertNoAccessList(path, directory, signal)
+    const token = (await step(`Reading the token file ${path}`, () => handle.readFile('utf8'))).trim()
 
     if (!TOKEN_FORMAT.test(token)) {
       throw new Error(`The token file ${path} does not hold a token this server created. ${recovery(directory)}`)
@@ -129,9 +158,11 @@ const assertPrivate = (
 // is 0600. `ls -lde` (macOS) prints each ACL entry on its own line; an entry that allows anything is refused. Deny
 // entries, such as the "group:everyone deny delete" macOS puts on home folders, grant nothing. On Linux `ls -ld` marks a
 // file with an ACL by a "+" after the mode, and any ACL there is refused.
-const assertNoAccessList = async (path: string, directory: string): Promise<void> => {
+const assertNoAccessList = async (path: string, directory: string, signal: AbortSignal): Promise<void> => {
   const isMac = process.platform === 'darwin'
-  const { stdout } = await promisify(execFile)('/bin/ls', [isMac ? '-lde' : '-ld', path])
+  const { stdout } = await step(`Listing the access control list of ${path} with /bin/ls`, () =>
+    promisify(execFile)('/bin/ls', [isMac ? '-lde' : '-ld', path], { signal })
+  )
   const [modeLine = '', ...entries] = stdout.trimEnd().split('\n')
   const grantsAccess = isMac ? entries.some((entry) => / allow /.test(entry)) : /^\S+\+/.test(modeLine)
 
