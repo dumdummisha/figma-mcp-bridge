@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs'
 
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
+import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
@@ -257,6 +258,44 @@ describe('createServer', () => {
       [true, message],
       [true, message],
     ])
+  })
+
+  it('says a script ran when only its result is too large for one stdio line', async () => {
+    // Arrange
+    const value = 'x'.repeat(STDIO_DEFAULT_MAX_BUFFER_SIZE)
+    const client = await connect(fakeBridge({ ok: true, value, logs: [] }).bridge)
+
+    // Act
+    const result = await client.callTool({
+      name: 'figma_run_script',
+      arguments: { code: 'return big', timeoutSeconds: 5 },
+    })
+
+    // Assert
+    expect(result.isError).toBe(true)
+    expect(parseText(result).error.message).toMatch(
+      /^The script ran, but its result comes to \d+ bytes, more than the 10420224 one response carries, so only the result was not delivered\. Its edits are in the file/
+    )
+  })
+
+  it('names the node and suggests a smaller scale when an export is too large for one stdio line', async () => {
+    // Arrange
+    const base64 = 'A'.repeat(STDIO_DEFAULT_MAX_BUFFER_SIZE)
+    const client = await connect(
+      fakeBridge({ ok: true, value: { base64, width: 9000, height: 9000 }, logs: [] }).bridge
+    )
+
+    // Act
+    const result = await client.callTool({
+      name: 'figma_export_png',
+      arguments: { nodeId: '1:2', scale: 4, timeoutSeconds: 5 },
+    })
+
+    // Assert
+    expect(result.isError).toBe(true)
+    expect(parseText(result).error.message).toMatch(
+      /^The PNG of node 1:2 at scale 4 comes to \d+ bytes, more than the 10420224 one response carries\. Export it at a smaller scale\.$/
+    )
   })
 
   it('returns an export as an image with its size', async () => {

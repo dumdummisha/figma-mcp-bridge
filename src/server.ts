@@ -1,4 +1,9 @@
-import { type CallToolResult, McpServer } from '@modelcontextprotocol/server'
+import {
+  type CallToolResult,
+  McpServer,
+  type RequestId,
+  STDIO_DEFAULT_MAX_BUFFER_SIZE,
+} from '@modelcontextprotocol/server'
 import { z } from 'zod'
 
 import { type Bridge } from './bridge.js'
@@ -36,6 +41,13 @@ const timeoutParameter = z
 
 const toMilliseconds = (seconds: number): number => Math.round(seconds * 1000)
 
+// An SDK v2 client closes its stdio connection when a line outgrows its read buffer, STDIO_DEFAULT_MAX_BUFFER_SIZE.
+// The buffer holds the line's unread bytes plus the incoming chunk, which can also carry the start of the next
+// message, and Node reads a pipe at most 64 KiB at a time (libuv's read size, measured on Node 24). That margin also
+// covers the result type and server info the SDK adds to each result.
+const PIPE_CHUNK_BYTES = 64 * 1024
+const MAX_LINE_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - PIPE_CHUNK_BYTES
+
 const textResult = (value: unknown, isError = false): CallToolResult => ({
   isError,
   content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
@@ -43,6 +55,20 @@ const textResult = (value: unknown, isError = false): CallToolResult => ({
 
 const errorResult = (result: Extract<CommandResult, { ok: false }>): CallToolResult =>
   textResult({ error: result.error, logs: result.logs }, true)
+
+// Replaces a result whose JSON-RPC line would not fit with an error that says what was lost.
+const deliverable = (id: RequestId, result: CallToolResult, tooLarge: (size: string) => string): CallToolResult => {
+  const bytes = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result })) + 1
+
+  if (bytes <= MAX_LINE_BYTES) {
+    return result
+  }
+
+  return textResult(
+    { error: { message: tooLarge(`${bytes} bytes, more than the ${MAX_LINE_BYTES} one response carries`) } },
+    true
+  )
+}
 
 // serveStdio calls this once per client connection; the bridge is shared, so it is created once outside.
 export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpServer => {
@@ -98,10 +124,22 @@ export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpSer
       )
 
       if (!result.ok) {
-        return errorResult(result)
+        return deliverable(
+          ctx.mcpReq.id,
+          errorResult(result),
+          (size) =>
+            `The script failed, and its error and logs come to ${size}. Log less; the script may have changed the ` +
+            'file before it failed, so inspect the file before running it again.'
+        )
       }
 
-      return textResult({ value: result.value, logs: result.logs })
+      return deliverable(
+        ctx.mcpReq.id,
+        textResult({ value: result.value, logs: result.logs }),
+        (size) =>
+          `The script ran, but its result comes to ${size}, so only the result was not delivered. Its edits are in ` +
+          'the file: return only the values you need rather than running the same edits again.'
+      )
     }
   )
 
@@ -128,17 +166,25 @@ export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpSer
       )
 
       if (!result.ok) {
-        return errorResult(result)
+        return deliverable(
+          ctx.mcpReq.id,
+          errorResult(result),
+          (size) => `The export failed, and its error comes to ${size}.`
+        )
       }
 
       const image = ExportValueSchema.parse(result.value)
 
-      return {
-        content: [
-          { type: 'image', data: image.base64, mimeType: 'image/png' },
-          { type: 'text', text: `${image.width} × ${image.height} px` },
-        ],
-      }
+      return deliverable(
+        ctx.mcpReq.id,
+        {
+          content: [
+            { type: 'image', data: image.base64, mimeType: 'image/png' },
+            { type: 'text', text: `${image.width} × ${image.height} px` },
+          ],
+        },
+        (size) => `The PNG of node ${nodeId} at scale ${scale} comes to ${size}. Export it at a smaller scale.`
+      )
     }
   )
 
