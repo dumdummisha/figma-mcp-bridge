@@ -49,6 +49,7 @@ pnpm build
 - The token file and its folder must belong to you and be private (modes 0600 and 0700); the server refuses to start otherwise, because a token other accounts could read may already be exposed. Access control lists that grant other accounts access are refused too. To get a new token, stop every agent session that runs the bridge (each keeps the token it read), delete `~/.figma-mcp-bridge`, and paste the new token into the plugin.
 - `figma_run_script` runs arbitrary code with full access to the open file and to the plugin's own storage, which holds the token. Anything that can talk to your agent can change or delete the file's content, and choosing a session selects a file but does not limit what a script can do. Figma's version history is the undo of last resort.
 - Layer names and text in a file are input to your agent. Treat files from others as untrusted.
+- The bridge assumes one person uses the computer. Any program under your own account can read the token file, and on a Mac shared by several user accounts, a program under another account that takes the port before an agent session starts could relay the plugin's connection and read or alter what passes through it. Messages after the handshake are not signed or encrypted.
 
 ## Limits that remain
 
