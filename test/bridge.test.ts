@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { createServer, type Server, type Socket } from 'node:net'
+import { connect, createServer, type Server, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 
 import { afterEach, describe, expect, it } from 'vitest'
@@ -322,6 +322,23 @@ describe('Hub', () => {
     void agentRequest(agent, id)
 
     expect(await closed).toBe(4003)
+  })
+
+  it('closes an HTTP connection that never upgraded when it shuts down', async () => {
+    // Arrange - a complete request answered with 426, then half of a second one on the same connection
+    const { hub, port } = await startHub()
+    const socket = connect(port, '127.0.0.1')
+    cleanups.push(() => socket.destroy())
+    const closed = new Promise((resolve) => socket.once('close', resolve))
+    const answered = new Promise((resolve) => socket.once('data', resolve))
+    socket.write('GET / HTTP/1.1\r\nHost: localhost\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n')
+    await answered
+
+    // Act
+    await hub.close()
+
+    // Assert
+    await closed
   })
 
   it('does not register a plugin before it names its file, and refuses anything else in its place', async () => {

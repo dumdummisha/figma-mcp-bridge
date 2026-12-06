@@ -110,7 +110,13 @@ const listenOn = (server: Server, port: number, host: string): Promise<number> =
 export const isMissingIpv6 = (error: unknown): boolean =>
   hasCode(error, 'EADDRNOTAVAIL') || hasCode(error, 'EAFNOSUPPORT')
 
-const closeServer = (server: Server): Promise<void> => new Promise((resolve) => server.close(() => resolve()))
+// close() only stops accepting and waits for open connections; one that never upgraded (a partial HTTP request) would
+// keep it waiting on the peer. Upgraded sockets have left the server and are terminated separately.
+const closeServer = (server: Server): Promise<void> =>
+  new Promise((resolve) => {
+    server.close(() => resolve())
+    server.closeAllConnections()
+  })
 
 export class Hub {
   private readonly plugins = new Map<string, IPluginSession>()
