@@ -93,8 +93,13 @@ describe('createServer', () => {
     ])
   })
 
-  it('refuses a client that speaks only the 2025 handshake', async () => {
-    await expect(connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge, 'legacy')).rejects.toThrow()
+  it('refuses a client that speaks only the 2025 handshake with the unsupported-protocol error', async () => {
+    const connecting = connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge, 'legacy')
+
+    await expect(connecting).rejects.toMatchObject({
+      code: -32022,
+      data: { supported: ['2026-07-28'], requested: '2025-11-25' },
+    })
   })
 
   it('keeps the instructions within the server brevity target of 512 characters', async () => {
@@ -137,6 +142,34 @@ describe('createServer', () => {
 
     expect(result.isError).toBe(true)
     expect(parseText(result)).toStrictEqual({ error, logs: ['before'] })
+  })
+
+  it.for([
+    ['zero', 0],
+    ['negative', -1],
+    ['above the longest timer', 2_147_484],
+    ['not a number', '5'],
+  ])('rejects a %s timeout without reaching the bridge', async ([, timeoutSeconds]) => {
+    const { bridge, requests } = fakeBridge({ ok: true, value: null, logs: [] })
+    const client = await connect(bridge)
+
+    const result = await client.callTool({ name: 'figma_run_script', arguments: { code: 'return 1', timeoutSeconds } })
+
+    expect(result.isError).toBe(true)
+    expect(requests).toStrictEqual([])
+  })
+
+  it('returns a failed export as an error result', async () => {
+    const error = { message: 'Node 1:2 does not exist or cannot be exported' }
+    const client = await connect(fakeBridge({ ok: false, error, logs: [] }).bridge)
+
+    const result = await client.callTool({
+      name: 'figma_export_png',
+      arguments: { nodeId: '1:2', scale: 1, timeoutSeconds: 5 },
+    })
+
+    expect(result.isError).toBe(true)
+    expect(parseText(result)).toStrictEqual({ error, logs: [] })
   })
 
   it('aborts the bridge request when the client cancels the call', async () => {
