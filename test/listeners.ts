@@ -26,7 +26,7 @@ export const boundPort = (server: Server | WebSocketServer): Promise<number> =>
   })
 
 // Accepts connections on 127.0.0.1 and never answers, like a program squatting on the port.
-export const listenSilently = async (): Promise<IListener> => {
+export const listenSilently = async (): Promise<IListener & { connections: () => number }> => {
   const sockets = new Set<Socket>()
   const server = createServer((socket) => sockets.add(socket))
   server.listen(0, '127.0.0.1')
@@ -41,7 +41,7 @@ export const listenSilently = async (): Promise<IListener> => {
       }
     })
 
-  return { port, close }
+  return { port, close, connections: () => sockets.size }
 }
 
 // Sends a challenge and answers every hello with a welcome whose proof is made up, recording the hellos it receives.

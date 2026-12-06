@@ -1,13 +1,14 @@
 import { readFileSync } from 'node:fs'
-import { connect, createServer, type Server, type Socket } from 'node:net'
+import { connect, createServer, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { WebSocket, WebSocketServer } from 'ws'
+import { WebSocket } from 'ws'
 
 import { Bridge, HANDSHAKE_TIMEOUT_MS, Hub, isMissingIpv6 } from '../src/bridge.js'
-import { createNonce, createProof, isValidProof, type ProofLabel } from '../src/handshake.js'
+import { createNonce, createProof, isValidProof } from '../src/handshake.js'
 import { BRIDGE_PORT, type CommandResult, MAX_MESSAGE_BYTES, MAX_TIMEOUT_MS } from '../src/protocol.js'
+import { boundPort, listenAsImpostor, listenSilently } from './listeners.js'
 
 const TOKEN = createNonce()
 
@@ -36,16 +37,6 @@ afterEach(async () => {
   }
 })
 
-const freePort = (): Promise<number> =>
-  new Promise((resolve) => {
-    const server = createServer()
-
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address()
-      server.close(() => resolve(typeof address === 'object' && address !== null ? address.port : 0))
-    })
-  })
-
 const startHub = async (): Promise<{ hub: Hub; port: number }> => {
   const hub = new Hub(TOKEN)
   const port = await hub.listen(0)
@@ -54,12 +45,14 @@ const startHub = async (): Promise<{ hub: Hub; port: number }> => {
   return { hub, port }
 }
 
-const startBridge = async (port: number): Promise<Bridge> => {
+// Port 0 makes the bridge the hub on a free port; the port it reports is then the one a second session joins.
+const startBridge = async (port = 0): Promise<{ bridge: Bridge; port: number }> => {
   const bridge = new Bridge(() => Promise.resolve(TOKEN), port)
-  await bridge.start()
   cleanups.push(() => bridge.close())
+  await bridge.start()
+  const status = await bridge.status()
 
-  return bridge
+  return { bridge, port: 'port' in status ? status.port : port }
 }
 
 const openSocket = (port: number): WebSocket => {
@@ -70,7 +63,7 @@ const openSocket = (port: number): WebSocket => {
 }
 
 // Runs the client side of the handshake with `token`, and resolves once the hub has proved it knows TOKEN.
-const handshake = (socket: WebSocket, role: ProofLabel, extra: object = {}, token = TOKEN): Promise<void> =>
+const handshake = (socket: WebSocket, role: 'plugin' | 'agent', token = TOKEN): Promise<void> =>
   new Promise((resolve, reject) => {
     const clientNonce = createNonce()
     let hubNonce = ''
@@ -80,7 +73,7 @@ const handshake = (socket: WebSocket, role: ProofLabel, extra: object = {}, toke
       if (message.type === 'challenge') {
         hubNonce = message.nonce
         const proof = createProof(token, role, hubNonce, clientNonce)
-        socket.send(JSON.stringify({ type: 'hello', role, nonce: clientNonce, proof, ...extra }))
+        socket.send(JSON.stringify({ type: 'hello', role, nonce: clientNonce, proof }))
         return
       }
 
@@ -157,26 +150,6 @@ const agentRequest = (socket: WebSocket, id: string, code = ''): Promise<Command
 const closeCode = (socket: WebSocket): Promise<number> =>
   new Promise((resolve) => socket.once('close', (code) => resolve(code)))
 
-const listenRaw = (port: number, onConnection: (socket: Socket) => void): Promise<Server> =>
-  new Promise((resolve) => {
-    const sockets = new Set<Socket>()
-    const server = createServer((socket) => {
-      sockets.add(socket)
-      onConnection(socket)
-    })
-    cleanups.push(
-      () =>
-        new Promise<void>((done) => {
-          server.close(() => done())
-
-          for (const socket of sockets) {
-            socket.destroy()
-          }
-        })
-    )
-    server.listen(port, '127.0.0.1', () => resolve(server))
-  })
-
 describe('Hub', () => {
   it('forwards a command to the connected plugin and returns its result', async () => {
     const { hub, port } = await startHub()
@@ -192,7 +165,7 @@ describe('Hub', () => {
     const socket = openSocket(port)
     const closed = closeCode(socket)
 
-    void handshake(socket, 'agent', {}, createNonce()).catch(() => undefined)
+    void handshake(socket, 'agent', createNonce()).catch(() => undefined)
 
     expect(await closed).toBe(4001)
   })
@@ -223,13 +196,13 @@ describe('Hub', () => {
   it.runIf(hasIpv6Loopback)(
     'does not start when another program holds the port on the IPv6 loopback address',
     async () => {
-      const port = await freePort()
       const squatter = createServer()
-      await new Promise<void>((resolve) => squatter.listen(port, '::1', resolve))
+      squatter.listen(0, '::1')
+      const port = await boundPort(squatter)
       cleanups.push(() => new Promise<void>((done) => squatter.close(() => done())))
       const hub = new Hub(TOKEN)
 
-      await expect(hub.listen(port)).rejects.toThrow('EADDRINUSE')
+      await expect(hub.listen(port)).rejects.toThrow(`EADDRINUSE: address already in use ::1:${port}`)
     }
   )
 
@@ -451,9 +424,8 @@ describe('isMissingIpv6', () => {
 
 describe('Bridge', () => {
   it('lets a second session reach the plugin through the first one, and take over when it exits', async () => {
-    const port = await freePort()
-    const first = await startBridge(port)
-    const second = await startBridge(port)
+    const { bridge: first, port } = await startBridge()
+    const { bridge: second } = await startBridge(port)
     await connectPlugin(port, 'file-1')
 
     const throughHub = await second.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
@@ -465,9 +437,8 @@ describe('Bridge', () => {
 
   it("gives a session that reaches the plugin through the hub the hub's timeout message", async () => {
     // Arrange
-    const port = await freePort()
-    await startBridge(port)
-    const agent = await startBridge(port)
+    const { port } = await startBridge()
+    const { bridge: agent } = await startBridge(port)
     await connectPlugin(port, 'file-1', () => null)
 
     // Act
@@ -482,8 +453,7 @@ describe('Bridge', () => {
 
   it('sends nothing for a request cancelled before it is dispatched', async () => {
     // Arrange
-    const port = await freePort()
-    const bridge = await startBridge(port)
+    const { bridge, port } = await startBridge()
     const commands: unknown[] = []
     await connectPlugin(port, 'file-1', (command) => {
       commands.push(command)
@@ -504,9 +474,8 @@ describe('Bridge', () => {
 
   it('releases a request cancelled in a session that reaches the plugin through the hub', async () => {
     // Arrange - the plugin receives the request and never answers
-    const port = await freePort()
-    await startBridge(port)
-    const agent = await startBridge(port)
+    const { port } = await startBridge()
+    const { bridge: agent } = await startBridge(port)
     const commands: unknown[] = []
     await connectPlugin(port, 'file-1', (command) => {
       commands.push(command)
@@ -524,47 +493,44 @@ describe('Bridge', () => {
   })
 
   it('does not trust a listener that cannot prove it knows the token', async () => {
-    const port = await freePort()
-    const impostor = new WebSocketServer({ host: '127.0.0.1', port })
-    cleanups.push(() => new Promise<void>((done) => impostor.close(() => done())))
-    const hellos: unknown[] = []
-    impostor.on('connection', (socket) => {
-      socket.send(JSON.stringify({ type: 'challenge', nonce: createNonce() }))
-      socket.on('message', (data) => {
-        hellos.push(JSON.parse(data.toString()))
-        socket.send(JSON.stringify({ type: 'welcome', proof: createNonce() }))
-      })
-    })
+    const impostor = await listenAsImpostor()
+    cleanups.push(() => impostor.close())
 
-    const bridge = await startBridge(port)
+    const { bridge } = await startBridge(impostor.port)
     const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
     expect((await bridge.status()).role).toBe('connecting')
     expect(result.ok ? null : result.error.message).toContain('could not prove it knows the bridge token')
-    expect(JSON.stringify(hellos)).not.toContain(TOKEN)
+    expect(JSON.stringify(impostor.hellos)).not.toContain(TOKEN)
   })
 
   it(
-    'gives up on a listener that accepts the connection but never answers, and keeps retrying',
+    'gives up on a listener that accepts the connection but never answers, and takes over once it is gone',
     async () => {
-      const port = await freePort()
-      await listenRaw(port, () => undefined)
-
-      const bridge = await startBridge(port)
+      // Arrange - start() returns once the first attempt has hit the handshake deadline
+      const silent = await listenSilently()
+      cleanups.push(() => silent.close())
+      const { bridge } = await startBridge(silent.port)
       const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
+      // Act
+      await silent.close()
+
+      // Assert
       expect(result.ok ? null : result.error.message).toContain('did not complete the handshake')
+      await expect.poll(async () => (await bridge.status()).role, { timeout: TIMEOUT_MS }).toBe('hub')
     },
-    // The handshake deadline, plus as long again for the attempt to be recorded.
+    // The handshake deadline, plus as long again for the retry to take the port.
     HANDSHAKE_TIMEOUT_MS * 2
   )
 })
 
 describe('Bridge startup', () => {
-  it('opens no listener and reports why when the token cannot be loaded', async () => {
-    // Arrange
-    const port = await freePort()
-    const bridge = new Bridge(() => Promise.reject(new Error('The token file is a symbolic link.')), port)
+  it('opens no socket and reports why when the token cannot be loaded', async () => {
+    // Arrange - a listener on the port would see any attempt to join it
+    const silent = await listenSilently()
+    cleanups.push(() => silent.close())
+    const bridge = new Bridge(() => Promise.reject(new Error('The token file is a symbolic link.')), silent.port)
     cleanups.push(() => bridge.close())
 
     // Act
@@ -579,11 +545,7 @@ describe('Bridge startup', () => {
     expect(result.ok ? null : result.error.message).toBe(
       'The bridge could not load its token: The token file is a symbolic link.'
     )
-    await new Promise<void>((resolve, reject) => {
-      const probe = createServer()
-      probe.once('error', reject)
-      probe.listen(port, '127.0.0.1', () => probe.close(() => resolve()))
-    })
+    expect(silent.connections()).toBe(0)
   })
 
   it('says it is starting while the token is loading', async () => {
