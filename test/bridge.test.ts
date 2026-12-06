@@ -596,7 +596,10 @@ describe('Bridge startup', () => {
     const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
     // Assert
-    expect(await bridge.status()).toStrictEqual({ role: 'starting' })
+    expect(await bridge.status()).toStrictEqual({
+      role: 'starting',
+      next: 'The bridge is loading its token; call figma_status again.',
+    })
     expect(result.ok ? null : result.error.message).toBe(
       'The bridge is still loading its token; try again in a moment. The command was not sent to Figma.'
     )

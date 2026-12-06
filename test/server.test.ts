@@ -2,11 +2,16 @@ import { readFileSync } from 'node:fs'
 
 import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { Bridge, type BridgeStatus } from '../src/bridge.js'
+import { createNonce } from '../src/handshake.js'
 import { type Command, type CommandResult } from '../src/protocol.js'
 import { createServer, SERVE_OPTIONS } from '../src/server.js'
+import { TOKEN_PATH } from '../src/token.js'
+import { listenAsImpostor, listenSilently } from './listeners.js'
+
+const TOKEN = createNonce()
 
 interface IRecordedRequest {
   session: string | null
@@ -60,6 +65,17 @@ const parseText = (result: Awaited<ReturnType<Client['callTool']>>) => {
 
   return JSON.parse(block?.text ?? 'null') as { error: { message: string } }
 }
+
+const startBridge = (port: number): Bridge => {
+  const bridge = new Bridge(() => Promise.resolve(TOKEN), port)
+  cleanups.push(() => bridge.close())
+  void bridge.start()
+
+  return bridge
+}
+
+const status = async (client: Client): Promise<unknown> =>
+  parseText(await client.callTool({ name: 'figma_status', arguments: {} }))
 
 describe('createServer', () => {
   it('serves protocol 2026-07-28 with instructions and annotated tools', async () => {
@@ -151,6 +167,73 @@ describe('createServer', () => {
     // Assert
     await expect(call).rejects.toThrow()
     await expect.poll(() => signals[0]?.aborted).toBe(true)
+  })
+
+  it('reports a bridge that is still connecting', async () => {
+    // Arrange - the port is held by a listener that never answers, so joining stays in flight
+    const silent = await listenSilently()
+    cleanups.push(() => silent.close())
+    const client = await connect(startBridge(silent.port))
+
+    // Act
+    const reported = await vi.waitUntil(async () => {
+      const current = (await status(client)) as { role: string }
+      return current.role === 'connecting' ? current : undefined
+    })
+
+    // Assert
+    expect(reported).toStrictEqual({
+      role: 'connecting',
+      port: silent.port,
+      lastError: null,
+      next: 'The bridge is joining or starting the hub; call figma_status again.',
+      tokenFile: TOKEN_PATH,
+    })
+  })
+
+  it('reports a bridge that failed to connect, with its last error and what to do', async () => {
+    // Arrange - the port is held by a listener that cannot prove it knows the token
+    const impostor = await listenAsImpostor()
+    cleanups.push(() => impostor.close())
+    const client = await connect(startBridge(impostor.port))
+
+    // Act
+    const reported = await vi.waitUntil(async () => {
+      const current = (await status(client)) as { lastError?: string | null }
+      return typeof current.lastError === 'string' ? current : undefined
+    })
+
+    // Assert
+    expect(reported).toStrictEqual({
+      role: 'connecting',
+      port: impostor.port,
+      lastError: `The process listening on port ${impostor.port} could not prove it knows the bridge token`,
+      next:
+        `The bridge retries every 1 s. If this persists, the program holding port ${impostor.port} is not a bridge ` +
+        `hub with this session's token (an older agent session or another program); lsof -nP -iTCP:${impostor.port} ` +
+        'names it. Running the Figma plugin does not fix this.',
+      tokenFile: TOKEN_PATH,
+    })
+  })
+
+  it('reports a connected hub with no files, and how to connect one', async () => {
+    // Arrange
+    const client = await connect(startBridge(0))
+
+    // Act
+    const reported = await vi.waitUntil(async () => {
+      const current = (await status(client)) as { role: string }
+      return current.role === 'hub' ? current : undefined
+    })
+
+    // Assert
+    expect(reported).toStrictEqual({
+      role: 'hub',
+      port: expect.any(Number),
+      sessions: [],
+      next: 'No Figma file is connected: run Plugins › Development › Figma MCP Bridge in the file, in the Figma desktop app.',
+      tokenFile: TOKEN_PATH,
+    })
   })
 
   it('returns a token error with its recovery from every tool, figma_status included', async () => {

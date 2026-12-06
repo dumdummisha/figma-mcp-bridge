@@ -576,13 +576,26 @@ type BridgeState =
   | { role: 'hub'; hub: Hub; port: number }
   | { role: 'agent'; agent: RemoteAgent }
 
+// What figma_status reports; `next` is the action that gets the bridge to a connected file.
 export type BridgeStatus =
-  | { role: 'starting' }
+  | { role: 'starting'; next: string }
   | { role: 'unavailable'; error: string }
-  | { role: 'connecting'; port: number; lastError: string | null }
-  | { role: 'hub' | 'agent'; port: number; sessions: SessionInfo[] }
+  | { role: 'connecting'; port: number; lastError: string | null; next: string }
+  | { role: 'hub' | 'agent'; port: number; sessions: SessionInfo[]; next?: string }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+const NO_FILE_ADVICE =
+  'No Figma file is connected: run Plugins › Development › Figma MCP Bridge in the file, in the Figma desktop app.'
+
+// A failed election is not something the plugin can fix, so the advice points at the port instead.
+const retryAdvice = (port: number): string =>
+  `The bridge retries every ${RECONNECT_DELAY_MS / 1000} s. If this persists, the program holding port ${port} is not ` +
+  `a bridge hub with this session's token (an older agent session or another program); lsof -nP -iTCP:${port} ` +
+  'names it. Running the Figma plugin does not fix this'
+
+const connected = (role: 'hub' | 'agent', port: number, sessions: SessionInfo[]): BridgeStatus =>
+  sessions.length === 0 ? { role, port, sessions, next: NO_FILE_ADVICE } : { role, port, sessions }
 
 // Every MCP client (each Claude Code or OpenCode session) starts its own server process. The first to bind the port
 // becomes the hub that plugins connect to; the others connect to it as agents, and one of them takes over when the hub
@@ -621,14 +634,22 @@ export class Bridge {
   status(): Promise<BridgeStatus> {
     switch (this.state.role) {
       case 'starting':
+        return Promise.resolve({ role: 'starting', next: 'The bridge is loading its token; call figma_status again.' })
       case 'unavailable':
         return Promise.resolve(this.state)
-      case 'connecting':
-        return Promise.resolve({ role: 'connecting', port: this.port, lastError: this.state.lastError })
+      case 'connecting': {
+        const { lastError } = this.state
+        const next =
+          lastError === null
+            ? 'The bridge is joining or starting the hub; call figma_status again.'
+            : `${retryAdvice(this.port)}.`
+
+        return Promise.resolve({ role: 'connecting', port: this.port, lastError, next })
+      }
       case 'hub':
-        return Promise.resolve({ role: 'hub', port: this.state.port, sessions: this.state.hub.sessions() })
+        return Promise.resolve(connected('hub', this.state.port, this.state.hub.sessions()))
       case 'agent':
-        return this.state.agent.sessions().then((sessions) => ({ role: 'agent', port: this.port, sessions }))
+        return this.state.agent.sessions().then((sessions) => connected('agent', this.port, sessions))
     }
   }
 
@@ -643,9 +664,15 @@ export class Bridge {
       case 'unavailable':
         return Promise.resolve(failure(this.state.error))
       case 'connecting': {
-        const detail = this.state.lastError === null ? '' : `: ${this.state.lastError}`
+        const { lastError } = this.state
 
-        return Promise.resolve(notSent(`The bridge is not connected yet${detail}`))
+        return Promise.resolve(
+          notSent(
+            lastError === null
+              ? 'The bridge is still joining or starting the hub; try again in a moment'
+              : `The bridge is not connected: ${lastError}. ${retryAdvice(this.port)}`
+          )
+        )
       }
       case 'hub':
         return this.state.hub.request(session, command, timeoutMs, signal)
