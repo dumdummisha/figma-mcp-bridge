@@ -70,14 +70,17 @@ const startCli = async () => {
 
 // CI leaves the fixed bridge port free and must run this suite; on a desktop an agent session may hold the port.
 describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI over stdio', () => {
-  it.for<[string, (child: ChildProcessByStdio<Writable, Readable, null>) => void]>([
-    ['SIGINT', (child) => child.kill('SIGINT')],
-    ['stdin EOF', (child) => child.stdin.end()],
+  // The budget is the clients' shutdown window, counted from their signal or EOF. An oversized line is detected only
+  // once enough of it has arrived, a moment the test cannot observe, so that case asserts the exit and the port only.
+  it.for<[string, (child: ChildProcessByStdio<Writable, Readable, null>) => void, boolean]>([
+    ['SIGINT', (child) => child.kill('SIGINT'), true],
+    ['stdin EOF', (child) => child.stdin.end(), true],
     [
       'a stdin line longer than the read buffer',
       (child) => child.stdin.write(Buffer.alloc(STDIO_DEFAULT_MAX_BUFFER_SIZE + 1, ' ')),
+      false,
     ],
-  ])('answers discovery, then exits on %s within the shutdown budget and frees the port', async ([, trigger]) => {
+  ])('answers discovery, then exits on %s and frees the port', async ([, trigger, isTimed]) => {
     // Arrange
     const { child, client, exited } = await startCli()
     const { tools } = await client.listTools()
@@ -92,7 +95,9 @@ describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI 
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
     expect(tools.map((tool) => tool.name)).toStrictEqual(['figma_status', 'figma_run_script', 'figma_export_png'])
     expect(exit).toStrictEqual([0, null])
-    expect(elapsed).toBeLessThan(SHUTDOWN_BUDGET_MS)
+    if (isTimed) {
+      expect(elapsed).toBeLessThan(SHUTDOWN_BUDGET_MS)
+    }
     expect(await isPortFree()).toBe(true)
   })
 })
