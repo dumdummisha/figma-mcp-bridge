@@ -84,8 +84,13 @@ export const createServer = (bridge: Pick<Bridge, 'role' | 'request' | 'sessions
       inputSchema: z.object({ code: z.string().min(1), timeoutSeconds: timeoutParameter, session: sessionParameter }),
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: false },
     },
-    async ({ code, timeoutSeconds, session }) => {
-      const result = await bridge.request(session ?? null, { kind: 'run', code }, toMilliseconds(timeoutSeconds))
+    async ({ code, timeoutSeconds, session }, ctx) => {
+      const result = await bridge.request(
+        session ?? null,
+        { kind: 'run', code },
+        toMilliseconds(timeoutSeconds),
+        ctx.mcpReq.signal
+      )
 
       if (!result.ok) {
         return errorResult(result)
@@ -109,11 +114,12 @@ export const createServer = (bridge: Pick<Bridge, 'role' | 'request' | 'sessions
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ nodeId, scale, timeoutSeconds, session }) => {
+    async ({ nodeId, scale, timeoutSeconds, session }, ctx) => {
       const result = await bridge.request(
         session ?? null,
         { kind: 'export', nodeId, scale },
-        toMilliseconds(timeoutSeconds)
+        toMilliseconds(timeoutSeconds),
+        ctx.mcpReq.signal
       )
 
       if (!result.ok) {

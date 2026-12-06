@@ -39,7 +39,7 @@ const fakeBridge = (result: CommandResult) => {
 // serveStdio over an in-memory pair runs the same era negotiation as over stdin and stdout. Clients probe with
 // server/discover first ('auto'); a 'legacy' client sends only the 2025 initialize handshake.
 const connect = async (
-  bridge: ReturnType<typeof fakeBridge>['bridge'],
+  bridge: Parameters<typeof createServer>[0],
   mode: 'auto' | 'legacy' = 'auto'
 ): Promise<Client> => {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
@@ -116,6 +116,35 @@ describe('createServer', () => {
 
     expect(result.isError).toBe(true)
     expect(result.content).toEqual([{ type: 'text', text: JSON.stringify({ error, logs: ['before'] }, null, 2) }])
+  })
+
+  it('aborts the bridge request when the client cancels the call', async () => {
+    // Arrange - a bridge that answers only once its signal is aborted
+    const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
+    const signals: AbortSignal[] = []
+    const client = await connect({
+      ...bridge,
+      request: (_session, _command, _timeoutMs, signal) => {
+        signals.push(signal)
+
+        return new Promise((resolve) =>
+          signal.addEventListener('abort', () => resolve({ ok: false, error: { message: 'cancelled' }, logs: [] }))
+        )
+      },
+    })
+    const cancel = new AbortController()
+    const call = client.callTool(
+      { name: 'figma_run_script', arguments: { code: 'return 1', timeoutSeconds: 60 } },
+      { signal: cancel.signal }
+    )
+    await expect.poll(() => signals.length).toBe(1)
+
+    // Act
+    cancel.abort()
+
+    // Assert
+    await expect(call).rejects.toThrow()
+    await expect.poll(() => signals[0]?.aborted).toBe(true)
   })
 
   it('returns an export as an image with its size', async () => {

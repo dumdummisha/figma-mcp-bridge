@@ -55,8 +55,17 @@ interface IPending {
 
 const failure = (message: string): CommandResult => ({ ok: false, error: { message }, logs: [] })
 
+// A request that settles before reaching Figma changed nothing in the file.
+const notSent = (reason: string): CommandResult => failure(`${reason}. The command was not sent to Figma.`)
+
+// Once a command has reached Figma, a missing reply says nothing about whether it ran.
+const lost = (reason: string): CommandResult =>
+  failure(`${reason}. The command may have run: inspect the file before running it again.`)
+
 const timedOut = (timeoutMs: number): CommandResult =>
-  failure(`Figma did not answer within ${timeoutMs / 1000} s; the command may still be running in the file`)
+  lost(`Figma did not answer within ${timeoutMs / 1000} s, and Figma cannot stop a command that is still running`)
+
+const cancelled = (): CommandResult => lost('The request was cancelled after it was sent')
 
 const parse = <TSchema extends z.ZodType>(schema: TSchema, data: RawData): z.infer<TSchema> | null => {
   try {
@@ -163,13 +172,27 @@ export class Hub {
     }))
   }
 
-  request(session: string | null, command: Command, timeoutMs: number): Promise<CommandResult> {
-    return new Promise((resolve) => this.forward(session, command, timeoutMs, null, resolve))
+  // A cancelled request releases its bookkeeping; the plugin stays busy until the command really ends.
+  request(session: string | null, command: Command, timeoutMs: number, signal: AbortSignal): Promise<CommandResult> {
+    const target = this.resolveSession(session)
+
+    if ('ok' in target) {
+      return Promise.resolve(target)
+    }
+
+    return new Promise((resolve) => {
+      const cancel = (): void => this.settle(id, cancelled())
+      const id = this.dispatch(target, command, timeoutMs, null, (result) => {
+        signal.removeEventListener('abort', cancel)
+        resolve(result)
+      })
+      signal.addEventListener('abort', cancel, { once: true })
+    })
   }
 
   close(): Promise<void> {
     for (const id of this.pending.keys()) {
-      this.settle(id, failure('The bridge hub shut down before Figma answered'))
+      this.settle(id, lost('The bridge hub shut down before Figma answered'))
     }
 
     for (const client of this.sockets.clients) {
@@ -269,8 +292,18 @@ export class Hub {
         return
       }
 
+      const outstanding = this.findAgentRequest(socket, message.id)
+
+      if (message.type === 'cancel') {
+        if (outstanding !== undefined) {
+          this.release(outstanding)
+        }
+
+        return
+      }
+
       // Ids are the agent's own; one still waiting must not be reused, or its answers could not be told apart.
-      if (this.isOutstanding(socket, message.id)) {
+      if (outstanding !== undefined) {
         socket.close(CLOSE_BAD_MESSAGE, `Request id ${message.id} is already waiting for an answer`)
         return
       }
@@ -280,83 +313,89 @@ export class Hub {
         return
       }
 
-      this.forward(message.session, message.command, message.timeoutMs, { socket, id: message.id }, (result) =>
-        send(socket, { type: 'response', id: message.id, result })
-      )
+      const reply = (result: CommandResult): void => send(socket, { type: 'response', id: message.id, result })
+      const target = this.resolveSession(message.session)
+
+      if ('ok' in target) {
+        reply(target)
+        return
+      }
+
+      this.dispatch(target, message.command, message.timeoutMs, { socket, id: message.id }, reply)
     })
     socket.on('close', () => {
       for (const [id, waiting] of this.pending) {
         if (waiting.agent?.socket === socket) {
-          clearTimeout(waiting.timer)
-          this.pending.delete(id)
+          this.release(id)
         }
       }
     })
   }
 
-  private forward(
-    requested: string | null,
+  private dispatch(
+    target: ITarget,
     command: Command,
     timeoutMs: number,
     agent: IPending['agent'],
     resolve: (result: CommandResult) => void
-  ): void {
-    const target = this.resolveSession(requested)
-
-    if ('ok' in target) {
-      resolve(target)
-      return
-    }
-
+  ): string {
     // The id the plugin sees is the hub's own, so two agents that pick the same id cannot receive each other's answer.
     const id = randomUUID()
     const timer = setTimeout(() => this.settle(id, timedOut(timeoutMs)), timeoutMs)
     this.pending.set(id, { session: target.session, agent, resolve, timer })
     send(target.plugin.socket, { type: 'request', id, command })
+
+    return id
   }
 
-  private isOutstanding(socket: WebSocket, id: string): boolean {
-    for (const waiting of this.pending.values()) {
-      if (waiting.agent?.socket === socket && waiting.agent.id === id) {
-        return true
+  private findAgentRequest(socket: WebSocket, agentId: string): string | undefined {
+    for (const [id, waiting] of this.pending) {
+      if (waiting.agent?.socket === socket && waiting.agent.id === agentId) {
+        return id
       }
     }
 
-    return false
+    return undefined
+  }
+
+  private release(id: string): IPending | undefined {
+    const waiting = this.pending.get(id)
+
+    if (waiting !== undefined) {
+      this.pending.delete(id)
+      clearTimeout(waiting.timer)
+    }
+
+    return waiting
   }
 
   private settle(id: string, result: CommandResult): void {
-    const waiting = this.pending.get(id)
-
-    if (waiting === undefined) {
-      return
-    }
-
-    this.pending.delete(id)
-    clearTimeout(waiting.timer)
-    waiting.resolve(result)
+    this.release(id)?.resolve(result)
   }
 
   private resolveSession(requested: string | null): ITarget | CommandResult {
-    if (requested !== null) {
-      const plugin = this.plugins.get(requested)
-
-      return plugin === undefined
-        ? failure(`No connected Figma file has session ${requested}`)
-        : { session: requested, plugin }
-    }
-
-    if (this.plugins.size > 1) {
-      return failure('Several Figma files are connected: pass the session of the one to use (see figma_status)')
+    if (requested === null && this.plugins.size > 1) {
+      return notSent('Several Figma files are connected: pass the session of the one to use (see figma_status)')
     }
 
     const [only] = this.plugins
+    const session = requested ?? only?.[0]
+    const plugin = session === undefined ? undefined : this.plugins.get(session)
 
-    if (only === undefined) {
-      return failure('No Figma file is connected: run the Figma MCP Bridge plugin in the file (Plugins › Development)')
+    if (session === undefined || plugin === undefined) {
+      return notSent(
+        requested === null
+          ? 'No Figma file is connected: run the Figma MCP Bridge plugin in the file (Plugins › Development)'
+          : `No connected Figma file has session ${requested}`
+      )
     }
 
-    return { session: only[0], plugin: only[1] }
+    // A plugin stays listed until its socket's close event; a request sent while it is closing would not arrive.
+    if (plugin.socket.readyState !== WebSocket.OPEN) {
+      return notSent('The Figma plugin for this file is disconnecting')
+    }
+
+    return { session, plugin }
   }
 
   private dropPlugin(session: string, reason: string): void {
@@ -364,20 +403,17 @@ export class Hub {
 
     for (const [id, waiting] of this.pending) {
       if (waiting.session === session) {
-        this.settle(id, failure(reason))
+        this.settle(id, lost(reason))
       }
     }
   }
 }
 
-interface IAgentPending {
-  timer: NodeJS.Timeout
-  // Called with the hub's reply, or with null when the reply will not come (timeout, lost connection).
-  deliver: (message: z.infer<typeof HubToAgentSchema> | null) => void
-}
+type HubMessage = z.infer<typeof HubToAgentSchema>
 
 class RemoteAgent {
-  private readonly pending = new Map<string, IAgentPending>()
+  // Each is called with the hub's reply, or with null when the reply will not come.
+  private readonly pending = new Map<string, (message: HubMessage | null) => void>()
 
   private constructor(private readonly socket: WebSocket) {
     socket.on('message', (data) => {
@@ -468,26 +504,44 @@ class RemoteAgent {
     this.socket.on('close', listener)
   }
 
-  request(session: string | null, command: Command, timeoutMs: number): Promise<CommandResult> {
-    return new Promise((resolve) => {
-      const build = (id: string): object => ({ type: 'request', id, session, command, timeoutMs })
+  // The hub owns the deadline, so the caller gets its timeout message, which names the wait; the agent only notices a
+  // lost connection. A cancelled request is released here and at the hub.
+  request(session: string | null, command: Command, timeoutMs: number, signal: AbortSignal): Promise<CommandResult> {
+    if (this.socket.readyState !== WebSocket.OPEN) {
+      return Promise.resolve(notSent('Lost the connection to the bridge hub'))
+    }
 
-      this.track(timeoutMs, build, (message) => {
+    return new Promise((resolve) => {
+      const id = randomUUID()
+      const cancel = (): void => {
+        this.pending.delete(id)
+        send(this.socket, { type: 'cancel', id })
+        resolve(cancelled())
+      }
+
+      this.pending.set(id, (message) => {
+        signal.removeEventListener('abort', cancel)
+
         if (message === null) {
-          resolve(failure('Lost the connection to the bridge hub, or Figma did not answer in time'))
+          resolve(lost('Lost the connection to the bridge hub before Figma answered'))
           return
         }
 
         resolve(message.type === 'response' ? message.result : failure('Unexpected reply from the bridge hub'))
       })
+      signal.addEventListener('abort', cancel, { once: true })
+      send(this.socket, { type: 'request', id, session, command, timeoutMs })
     })
   }
 
   sessions(): Promise<SessionInfo[]> {
     return new Promise((resolve, reject) => {
-      const build = (id: string): object => ({ type: 'sessions', id })
+      const id = randomUUID()
+      const timer = setTimeout(() => this.settle(id, null), HANDSHAKE_TIMEOUT_MS)
 
-      this.track(HANDSHAKE_TIMEOUT_MS, build, (message) => {
+      this.pending.set(id, (message) => {
+        clearTimeout(timer)
+
         if (message?.type !== 'sessions') {
           reject(new Error('The bridge hub did not list the sessions'))
           return
@@ -495,6 +549,7 @@ class RemoteAgent {
 
         resolve(message.sessions)
       })
+      send(this.socket, { type: 'sessions', id })
     })
   }
 
@@ -502,28 +557,15 @@ class RemoteAgent {
     this.socket.close()
   }
 
-  private track(timeoutMs: number, build: (id: string) => object, deliver: IAgentPending['deliver']): void {
-    if (this.socket.readyState !== WebSocket.OPEN) {
-      deliver(null)
-      return
-    }
+  private settle(id: string, message: HubMessage | null): void {
+    const deliver = this.pending.get(id)
 
-    const id = randomUUID()
-    const timer = setTimeout(() => this.settle(id, null), timeoutMs)
-    this.pending.set(id, { timer, deliver })
-    send(this.socket, build(id))
-  }
-
-  private settle(id: string, message: z.infer<typeof HubToAgentSchema> | null): void {
-    const waiting = this.pending.get(id)
-
-    if (waiting === undefined) {
+    if (deliver === undefined) {
       return
     }
 
     this.pending.delete(id)
-    clearTimeout(waiting.timer)
-    waiting.deliver(message)
+    deliver(message)
   }
 }
 
@@ -572,16 +614,20 @@ export class Bridge {
     this.state = { role: 'hub', hub }
   }
 
-  request(session: string | null, command: Command, timeoutMs: number): Promise<CommandResult> {
+  request(session: string | null, command: Command, timeoutMs: number, signal: AbortSignal): Promise<CommandResult> {
+    if (signal.aborted) {
+      return Promise.resolve(notSent('The request was cancelled'))
+    }
+
     if (this.state.role === 'connecting') {
       const detail = this.state.lastError === null ? '' : `: ${this.state.lastError}`
 
-      return Promise.resolve(failure(`The bridge is not connected yet${detail}`))
+      return Promise.resolve(notSent(`The bridge is not connected yet${detail}`))
     }
 
     return this.state.role === 'hub'
-      ? this.state.hub.request(session, command, timeoutMs)
-      : this.state.agent.request(session, command, timeoutMs)
+      ? this.state.hub.request(session, command, timeoutMs, signal)
+      : this.state.agent.request(session, command, timeoutMs, signal)
   }
 
   sessions(): Promise<SessionInfo[]> {

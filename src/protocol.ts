@@ -51,7 +51,8 @@ export const WelcomeSchema = z.object({ type: z.literal('welcome'), proof: HexSe
 // A plugin names its file only after the hub has proved itself, so a program that is not the hub never learns it.
 export const RegisterSchema = z.object({ type: z.literal('register'), file: FileSchema })
 
-// Messages an agent sends to the hub once it is authenticated. Ids are UUIDs, which keeps them short.
+// Messages an agent sends to the hub once it is authenticated. Ids are UUIDs, which keeps them short. A cancel
+// releases a request whose caller stopped waiting; the plugin still finishes the command.
 export const AgentMessageSchema = z.discriminatedUnion('type', [
   z.object({
     type: z.literal('request'),
@@ -61,6 +62,7 @@ export const AgentMessageSchema = z.discriminatedUnion('type', [
     timeoutMs: z.number().int().positive().max(MAX_TIMEOUT_MS),
   }),
   z.object({ type: z.literal('sessions'), id: z.uuid() }),
+  z.object({ type: z.literal('cancel'), id: z.uuid() }),
 ])
 
 // The answer to one request: what a plugin sends the hub, and what the hub relays to the agent that asked.
