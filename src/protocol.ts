@@ -15,17 +15,17 @@ export const MAX_TIMEOUT_MS = 2_147_483_647
 // Nonces and tokens are 32 random bytes written as lowercase hex.
 const HexSecretSchema = z.string().regex(/^[0-9a-f]{64}$/)
 
-export const FileSchema = z.object({
+const FileSchema = z.object({
   key: z.string().nullable(),
   name: z.string(),
 })
 
-export const CommandSchema = z.discriminatedUnion('kind', [
+const CommandSchema = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('run'), code: z.string() }),
   z.object({ kind: z.literal('export'), nodeId: z.string(), scale: z.number().positive() }),
 ])
 
-export const ResultSchema = z.discriminatedUnion('ok', [
+const ResultSchema = z.discriminatedUnion('ok', [
   z.object({ ok: z.literal(true), value: z.unknown(), logs: z.array(z.string()) }),
   z.object({
     ok: z.literal(false),
@@ -39,10 +39,12 @@ export const ResultSchema = z.discriminatedUnion('ok', [
 // crosses the socket.
 export const ChallengeSchema = z.object({ type: z.literal('challenge'), nonce: HexSecretSchema })
 
-export const HelloSchema = z.discriminatedUnion('role', [
-  z.object({ type: z.literal('hello'), role: z.literal('plugin'), nonce: HexSecretSchema, proof: HexSecretSchema }),
-  z.object({ type: z.literal('hello'), role: z.literal('agent'), nonce: HexSecretSchema, proof: HexSecretSchema }),
-])
+export const HelloSchema = z.object({
+  type: z.literal('hello'),
+  role: z.enum(['plugin', 'agent']),
+  nonce: HexSecretSchema,
+  proof: HexSecretSchema,
+})
 
 export const WelcomeSchema = z.object({ type: z.literal('welcome'), proof: HexSecretSchema })
 
@@ -61,10 +63,10 @@ export const AgentMessageSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('sessions'), id: z.uuid() }),
 ])
 
-// The message a plugin sends to the hub once it is authenticated: the answer to one request.
-export const PluginMessageSchema = z.object({ type: z.literal('response'), id: z.uuid(), result: ResultSchema })
+// The answer to one request: what a plugin sends the hub, and what the hub relays to the agent that asked.
+export const ResponseSchema = z.object({ type: z.literal('response'), id: z.uuid(), result: ResultSchema })
 
-export const SessionInfoSchema = z.object({
+const SessionInfoSchema = z.object({
   session: z.string(),
   file: FileSchema,
   connectedAt: z.string(),
@@ -72,7 +74,7 @@ export const SessionInfoSchema = z.object({
 
 // Messages the hub sends to an authenticated agent.
 export const HubToAgentSchema = z.discriminatedUnion('type', [
-  z.object({ type: z.literal('response'), id: z.uuid(), result: ResultSchema }),
+  ResponseSchema,
   z.object({ type: z.literal('sessions'), id: z.uuid(), sessions: z.array(SessionInfoSchema) }),
 ])
 

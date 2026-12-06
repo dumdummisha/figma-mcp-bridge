@@ -14,8 +14,8 @@ import {
   HelloSchema,
   HubToAgentSchema,
   MAX_MESSAGE_BYTES,
-  PluginMessageSchema,
   RegisterSchema,
+  ResponseSchema,
   type SessionInfo,
   WelcomeSchema,
 } from './protocol.js'
@@ -38,6 +38,11 @@ interface IPluginSession {
   socket: WebSocket
   file: BridgeFile
   connectedAt: Date
+}
+
+interface ITarget {
+  session: string
+  plugin: IPluginSession
 }
 
 interface IPending {
@@ -145,7 +150,7 @@ export class Hub {
   }
 
   sessions(): SessionInfo[] {
-    return [...this.plugins.entries()].map(([session, plugin]) => ({
+    return Array.from(this.plugins, ([session, plugin]) => ({
       session,
       file: plugin.file,
       connectedAt: plugin.connectedAt.toISOString(),
@@ -157,7 +162,7 @@ export class Hub {
   }
 
   close(): Promise<void> {
-    for (const id of [...this.pending.keys()]) {
+    for (const id of this.pending.keys()) {
       this.settle(id, failure('The bridge hub shut down before Figma answered'))
     }
 
@@ -234,7 +239,7 @@ export class Hub {
     this.plugins.set(session, { socket, file, connectedAt: new Date() })
     send(socket, { type: 'registered', session })
     socket.on('message', (data) => {
-      const message = parse(PluginMessageSchema, data)
+      const message = parse(ResponseSchema, data)
 
       if (message === null) {
         socket.close(CLOSE_BAD_MESSAGE, 'Malformed message')
@@ -274,7 +279,7 @@ export class Hub {
       )
     })
     socket.on('close', () => {
-      for (const [id, waiting] of [...this.pending]) {
+      for (const [id, waiting] of this.pending) {
         if (waiting.agent?.socket === socket) {
           clearTimeout(waiting.timer)
           this.pending.delete(id)
@@ -290,23 +295,18 @@ export class Hub {
     agent: IPending['agent'],
     resolve: (result: CommandResult) => void
   ): void {
-    const session = this.resolveSession(requested)
+    const target = this.resolveSession(requested)
 
-    if (typeof session !== 'string') {
-      resolve(session)
+    if ('ok' in target) {
+      resolve(target)
       return
     }
 
     // The id the plugin sees is the hub's own, so two agents that pick the same id cannot receive each other's answer.
     const id = randomUUID()
     const timer = setTimeout(() => this.settle(id, timedOut(timeoutMs)), timeoutMs)
-    this.pending.set(id, { session, agent, resolve, timer })
-
-    const plugin = this.plugins.get(session)
-
-    if (plugin !== undefined) {
-      send(plugin.socket, { type: 'request', id, command })
-    }
+    this.pending.set(id, { session: target.session, agent, resolve, timer })
+    send(target.plugin.socket, { type: 'request', id, command })
   }
 
   private isOutstanding(socket: WebSocket, id: string): boolean {
@@ -331,28 +331,32 @@ export class Hub {
     waiting.resolve(result)
   }
 
-  private resolveSession(requested: string | null): string | CommandResult {
+  private resolveSession(requested: string | null): ITarget | CommandResult {
     if (requested !== null) {
-      return this.plugins.has(requested) ? requested : failure(`No connected Figma file has session ${requested}`)
+      const plugin = this.plugins.get(requested)
+
+      return plugin === undefined
+        ? failure(`No connected Figma file has session ${requested}`)
+        : { session: requested, plugin }
     }
 
-    const [only, ...others] = this.plugins.keys()
+    if (this.plugins.size > 1) {
+      return failure('Several Figma files are connected: pass the session of the one to use (see figma_status)')
+    }
+
+    const [only] = this.plugins
 
     if (only === undefined) {
       return failure('No Figma file is connected: run the Figma MCP Bridge plugin in the file (Plugins › Development)')
     }
 
-    if (others.length > 0) {
-      return failure('Several Figma files are connected: pass the session of the one to use (see figma_status)')
-    }
-
-    return only
+    return { session: only[0], plugin: only[1] }
   }
 
   private dropPlugin(session: string, reason: string): void {
     this.plugins.delete(session)
 
-    for (const [id, waiting] of [...this.pending]) {
+    for (const [id, waiting] of this.pending) {
       if (waiting.session === session) {
         this.settle(id, failure(reason))
       }
@@ -378,7 +382,7 @@ class RemoteAgent {
       }
     })
     socket.on('close', () => {
-      for (const id of [...this.pending.keys()]) {
+      for (const id of this.pending.keys()) {
         this.settle(id, null)
       }
     })
@@ -525,7 +529,6 @@ type BridgeState =
 // exits.
 export class Bridge {
   private state: BridgeState = { role: 'connecting', lastError: null }
-  private isClosed = false
   private retryTimer: NodeJS.Timeout | null = null
   // Aborted by close(), so a handshake still in flight ends at once instead of at its deadline.
   private readonly closing = new AbortController()
@@ -555,7 +558,7 @@ export class Bridge {
     }
 
     // close() ran while the port was being bound.
-    if (this.isClosed) {
+    if (this.closing.signal.aborted) {
       await hub.close()
       return
     }
@@ -584,7 +587,6 @@ export class Bridge {
   }
 
   async close(): Promise<void> {
-    this.isClosed = true
     this.closing.abort()
 
     if (this.retryTimer !== null) {
@@ -611,7 +613,7 @@ export class Bridge {
     }
 
     // close() ran while the handshake was in flight.
-    if (this.isClosed) {
+    if (this.closing.signal.aborted) {
       agent.close()
       return
     }
@@ -623,7 +625,7 @@ export class Bridge {
   private retry(error: unknown): void {
     this.state = { role: 'connecting', lastError: error instanceof Error ? error.message : String(error) }
 
-    if (this.isClosed) {
+    if (this.closing.signal.aborted) {
       return
     }
 

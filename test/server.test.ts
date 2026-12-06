@@ -74,7 +74,7 @@ describe('createServer', () => {
     await expect(connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge, 'legacy')).rejects.toThrow()
   })
 
-  it('keeps the instructions within the 512 characters Codex reads', async () => {
+  it('keeps the instructions within the server brevity target of 512 characters', async () => {
     const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
 
     expect(client.getInstructions()?.length).toBeLessThanOrEqual(512)

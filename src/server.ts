@@ -5,13 +5,12 @@ import { type Bridge } from './bridge.js'
 import { BRIDGE_PORT, type CommandResult, MAX_TIMEOUT_MS } from './protocol.js'
 import { TOKEN_PATH } from './token.js'
 
-export const SERVER_VERSION = '2.0.0'
+const SERVER_VERSION = '2.0.0'
 
-// Only MCP 2026-07-28 clients are served, the owner's choice to keep one protocol era: Claude Code 2.1.274 and later
-// and OpenCode 2.4.0 and later negotiate it by default. A client that sends only the 2025 initialize is refused.
+// Modern protocol only: a client that offers only the 2025 initialize handshake is refused.
 export const SERVE_OPTIONS = { legacy: 'reject' } as const
 
-// Codex reads only the first 512 characters of a server's instructions, so they stay well within that.
+// The whole text stays within 512 characters, this server's brevity target, so no client cuts off the essentials.
 const INSTRUCTIONS =
   'Edits Figma files open in the Figma desktop app, through the Figma MCP Bridge development plugin. ' +
   'Call figma_status first: it lists the connected files and their sessions. figma_run_script runs Plugin API ' +

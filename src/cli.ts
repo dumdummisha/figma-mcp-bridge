@@ -14,8 +14,7 @@ const main = async (): Promise<void> => {
 
   let isShuttingDown = false
 
-  // Claude Code stops a server with SIGINT, SIGTERM 100 ms later and SIGKILL 400 ms after that; OpenCode closes stdin,
-  // sends SIGTERM 2 s later and never SIGKILL. Closing the hub frees the port for the next session to take over.
+  // Handle EOF and signals once; closing the hub frees the port for the next session to take over.
   const shutdown = (): void => {
     if (isShuttingDown) {
       return
