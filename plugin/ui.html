@@ -233,7 +233,15 @@
     const size = new TextEncoder().encode(text).length
 
     if (size > MAX_MESSAGE_BYTES) {
-      const error = `The result is ${size} bytes, more than the ${MAX_MESSAGE_BYTES} the bridge accepts; return less, or export at a smaller scale.`
+      // The command has ended, so the message says whether it finished; only its delivery failed.
+      const outcome =
+        message.result.ok === true
+          ? 'The command finished in Figma, but its result'
+          : 'The command failed in Figma, and its error report'
+      const error =
+        `${outcome} is ${size} bytes, more than the ${MAX_MESSAGE_BYTES} the bridge accepts, so it was not delivered. ` +
+        'Return less from a script, or export at a smaller scale; a script may have changed the file, so inspect it ' +
+        'before running the script again.'
       text = JSON.stringify({
         type: 'response',
         id: message.id,
