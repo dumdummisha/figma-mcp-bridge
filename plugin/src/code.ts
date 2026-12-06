@@ -198,9 +198,10 @@ figma.ui.onmessage = async (message: unknown) => {
     await handle(message)
   } catch (error) {
     // Anything the handlers did not turn into a result still gets an answer, so the caller does not wait for nothing.
-    // The other handlers fail only when Figma's plugin storage does, which the UI reports.
+    // Saving the token fails only when Figma's plugin storage does; preparing a proof also reads the file.
     if (message.type !== 'request') {
-      figma.ui.postMessage({ type: 'storageError', message: describeError(error).message })
+      const type = message.type === 'prove' ? 'proofError' : 'storageError'
+      figma.ui.postMessage({ type, message: describeError(error).message })
     } else if (typeof message.id === 'string') {
       figma.ui.postMessage({
         type: 'response',

@@ -286,7 +286,7 @@
       return
     }
 
-    if (message.type === 'init' && !isInitialized) {
+    if (message.type === 'init' && !isInitialized && typeof message.hasToken === 'boolean') {
       isInitialized = true
 
       if (message.hasToken === true) {
@@ -299,13 +299,14 @@
       return
     }
 
-    if (message.type === 'storageError') {
+    if (message.type === 'storageError' || message.type === 'proofError') {
       // A failure while proving ends that attempt, so its deadline does not later blame the server.
       if (connection !== null && connection.phase === 'proving') {
         abandon()
       }
 
-      show('error', 'Figma storage failed', `${message.message} Close and run the plugin again.`)
+      const title = message.type === 'proofError' ? 'Connection setup failed' : 'Figma storage failed'
+      show('error', title, `${message.message} Close and run the plugin again.`)
       return
     }
 
