@@ -324,6 +324,23 @@ describe('Hub', () => {
     expect(await closed).toBe(4003)
   })
 
+  it(
+    'drops a plugin that proves the token but never registers its file',
+    async () => {
+      // Arrange
+      const { hub, port } = await startHub()
+      const socket = openSocket(port)
+      await handshake(socket, 'plugin')
+      const closed = closeCode(socket)
+
+      // Act + Assert - terminated by the handshake deadline, never listed
+      expect(await closed).toBe(1006)
+      expect(hub.sessions()).toHaveLength(0)
+    },
+    // The handshake deadline, plus as long again for the close to arrive.
+    HANDSHAKE_TIMEOUT_MS * 2
+  )
+
   it('closes an HTTP connection that never upgraded when it shuts down', async () => {
     // Arrange - a complete request answered with 426, then half of a second one on the same connection
     const { hub, port } = await startHub()

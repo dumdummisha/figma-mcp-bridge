@@ -194,12 +194,12 @@ export class Hub {
     ignoreErrors(socket)
 
     const hubNonce = createNonce()
-    const timer = setTimeout(() => socket.terminate(), HANDSHAKE_TIMEOUT_MS)
-    socket.once('close', () => clearTimeout(timer))
+    // The deadline runs until an agent has proved the token, or a plugin has also registered its file.
+    const deadline = setTimeout(() => socket.terminate(), HANDSHAKE_TIMEOUT_MS)
+    socket.once('close', () => clearTimeout(deadline))
     send(socket, { type: 'challenge', nonce: hubNonce })
 
     socket.once('message', (data) => {
-      clearTimeout(timer)
       const hello = parse(HelloSchema, data)
 
       if (hello === null || !isValidProof(hello.proof, this.token, hello.role, hubNonce, hello.nonce)) {
@@ -207,25 +207,25 @@ export class Hub {
         return
       }
 
-      const welcome = { type: 'welcome', proof: createProof(this.token, 'hub', hubNonce, hello.nonce) }
+      send(socket, { type: 'welcome', proof: createProof(this.token, 'hub', hubNonce, hello.nonce) })
 
-      send(socket, welcome)
-
-      if (hello.role === 'plugin') {
-        socket.once('message', (registration) => {
-          const message = parse(RegisterSchema, registration)
-
-          if (message === null) {
-            socket.close(CLOSE_BAD_MESSAGE, 'Expected the file registration')
-            return
-          }
-
-          this.acceptPlugin(socket, message.file)
-        })
+      if (hello.role === 'agent') {
+        clearTimeout(deadline)
+        this.acceptAgent(socket)
         return
       }
 
-      this.acceptAgent(socket)
+      socket.once('message', (registration) => {
+        const message = parse(RegisterSchema, registration)
+
+        if (message === null) {
+          socket.close(CLOSE_BAD_MESSAGE, 'Expected the file registration')
+          return
+        }
+
+        clearTimeout(deadline)
+        this.acceptPlugin(socket, message.file)
+      })
     })
   }
 
