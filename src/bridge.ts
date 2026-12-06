@@ -382,7 +382,7 @@ export class Hub {
       return notSent(
         requested === null
           ? 'No Figma file is connected: run the Figma MCP Bridge plugin in the file (Plugins › Development)'
-          : `No connected Figma file has session ${requested}`
+          : 'No connected Figma file has the given session (see figma_status)'
       )
     }
 

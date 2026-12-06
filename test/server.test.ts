@@ -1,13 +1,13 @@
 import { readFileSync } from 'node:fs'
 
-import { Client, InMemoryTransport } from '@modelcontextprotocol/client'
+import { Client, InMemoryTransport, ReadBuffer } from '@modelcontextprotocol/client'
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server'
 import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { Bridge, type BridgeStatus } from '../src/bridge.js'
 import { BRIDGE_PORT, type Command, type CommandResult } from '../src/protocol.js'
-import { createServer, SERVE_OPTIONS } from '../src/server.js'
+import { createServer, MAX_LINE_BYTES, SERVE_OPTIONS } from '../src/server.js'
 import { TOKEN_PATH } from '../src/token.js'
 
 interface IRecordedRequest {
@@ -40,11 +40,18 @@ const fakeBridge = (result: CommandResult) => {
 
 // serveStdio over an in-memory pair runs the same era negotiation as over stdin and stdout. Clients probe with
 // server/discover first ('auto'); a 'legacy' client sends only the 2025 initialize handshake.
+// `sent` collects each line the server writes, framed as the SDK frames stdio messages.
 const connect = async (
   bridge: Parameters<typeof createServer>[0],
-  mode: 'auto' | 'legacy' = 'auto'
+  mode: 'auto' | 'legacy' = 'auto',
+  sent: string[] = []
 ): Promise<Client> => {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
+  const send = serverTransport.send.bind(serverTransport)
+  serverTransport.send = (message, options) => {
+    sent.push(`${JSON.stringify(message)}\n`)
+    return send(message, options)
+  }
   const handle = serveStdio(() => createServer(bridge), { ...SERVE_OPTIONS, transport: serverTransport })
   const client = new Client({ name: 'test', version: '1.0.0' }, { versionNegotiation: { mode } })
 
@@ -231,42 +238,121 @@ describe('createServer', () => {
     ])
   })
 
-  it('says a script ran when only its result is too large for one stdio line', async () => {
-    // Arrange
-    const value = 'x'.repeat(STDIO_DEFAULT_MAX_BUFFER_SIZE)
-    const client = await connect(fakeBridge({ ok: true, value, logs: [] }).bridge)
+  it('measures the line it sends: a result at the budget goes out whole, one byte longer is replaced', async () => {
+    // Arrange - a probe call gives the line length around an empty value
+    const sent: string[] = []
+    let size = 0
+    const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
+    const client = await connect(
+      { ...bridge, request: () => Promise.resolve({ ok: true, value: 'x'.repeat(size), logs: [] }) },
+      'auto',
+      sent
+    )
+    const run = () => client.callTool({ name: 'figma_run_script', arguments: { code: 'return x', timeoutSeconds: 5 } })
+    await run()
+    const probe = sent.at(-1) ?? ''
+    const probeId = (JSON.parse(probe) as { id: number }).id
+    size = MAX_LINE_BYTES - Buffer.byteLength(probe) - (String(probeId + 1).length - String(probeId).length)
 
     // Act
-    const result = await client.callTool({
-      name: 'figma_run_script',
-      arguments: { code: 'return big', timeoutSeconds: 5 },
-    })
+    const atBudget = await run()
+    const atBudgetLine = sent.at(-1) ?? ''
+    size += 1
+    const overBudget = await run()
 
     // Assert
+    expect(Buffer.byteLength(atBudgetLine)).toBe(MAX_LINE_BYTES)
+    expect(parseText(atBudget)).toStrictEqual({ value: 'x'.repeat(size - 1), logs: [] })
+    expect(overBudget.isError).toBe(true)
+  })
+
+  it('keeps a line at the budget readable when the next message fills the rest of the read', () => {
+    // Arrange - a line of exactly the budget, then a chunk of one full read (64 KiB, libuv's read size) holding its
+    // newline and the start of the next message: the most the client's buffer holds at once
+    const readBytes = 64 * 1024
+    const line = (bytes: number): Buffer => {
+      const empty = `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { pad: '' } })}\n`
+      return Buffer.from(empty.replace('"pad":""', `"pad":"${'z'.repeat(bytes - empty.length)}"`))
+    }
+    const next = line(readBytes * 2)
+    const feed = (first: Buffer): unknown[] => {
+      const reader = new ReadBuffer()
+      reader.append(first.subarray(0, -1))
+      reader.append(Buffer.concat([first.subarray(-1), next.subarray(0, readBytes - 1)]))
+      const messages = [reader.readMessage()]
+      reader.append(next.subarray(readBytes - 1))
+
+      return [...messages, reader.readMessage()]
+    }
+
+    // Act + Assert - the reserve is what keeps the read inside the buffer
+    expect(feed(line(MAX_LINE_BYTES))).toHaveLength(2)
+    expect(() => feed(line(STDIO_DEFAULT_MAX_BUFFER_SIZE - 100))).toThrow('ReadBuffer exceeded maximum size')
+  })
+
+  it.for<[string, string, Partial<Parameters<typeof createServer>[0]>, string]>([
+    [
+      'status',
+      'figma_status',
+      {
+        status: () =>
+          Promise.resolve({
+            role: 'hub',
+            port: BRIDGE_PORT,
+            sessions: [{ session: 's', file: { key: null, name: 'n'.repeat(MAX_LINE_BYTES) }, connectedAt: 'now' }],
+          }),
+      },
+      'The status is too large for one MCP response.',
+    ],
+    [
+      'script error',
+      'figma_run_script',
+      { request: () => Promise.resolve({ ok: false, error: { message: 'boom' }, logs: ['l'.repeat(MAX_LINE_BYTES)] }) },
+      'The script failed, and its error and logs are too large for one MCP response.',
+    ],
+    [
+      'script result',
+      'figma_run_script',
+      { request: () => Promise.resolve({ ok: true, value: 'v'.repeat(MAX_LINE_BYTES), logs: [] }) },
+      'The script ran, but its result is too large for one MCP response, so only the result was not delivered.',
+    ],
+    [
+      'PNG',
+      'figma_export_png',
+      {
+        request: () =>
+          Promise.resolve({ ok: true, value: { base64: 'A'.repeat(MAX_LINE_BYTES), width: 1, height: 1 }, logs: [] }),
+      },
+      'The PNG is too large for one MCP response: export the node at a smaller scale.',
+    ],
+  ])('replaces an oversized %s with its advice', async ([, name, override, advice]) => {
+    const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
+    const client = await connect({ ...bridge, ...override })
+    const args = name === 'figma_status' ? {} : { code: 'x', nodeId: '1:2', scale: 1, timeoutSeconds: 5 }
+
+    const result = await client.callTool({ name, arguments: args })
+
     expect(result.isError).toBe(true)
     expect(parseText(result).error.message).toMatch(
-      /^The script ran, but its result comes to \d+ bytes, more than the 10420224 one response carries, so only the result was not delivered\. Its edits are in the file/
+      new RegExp(
+        `^${advice.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.* It comes to \\d+ bytes; one response carries ${MAX_LINE_BYTES}\\.$`
+      )
     )
   })
 
-  it('names the node and suggests a smaller scale when an export is too large for one stdio line', async () => {
-    // Arrange
-    const base64 = 'A'.repeat(STDIO_DEFAULT_MAX_BUFFER_SIZE)
+  it('never echoes caller input in a replacement', async () => {
+    const nodeId = 'n'.repeat(MAX_LINE_BYTES)
     const client = await connect(
-      fakeBridge({ ok: true, value: { base64, width: 9000, height: 9000 }, logs: [] }).bridge
+      fakeBridge({ ok: true, value: { base64: 'iVBO', width: 1, height: 1 }, logs: [] }).bridge
     )
 
-    // Act
     const result = await client.callTool({
       name: 'figma_export_png',
-      arguments: { nodeId: '1:2', scale: 4, timeoutSeconds: 5 },
+      arguments: { nodeId, scale: 1, timeoutSeconds: 5 },
     })
 
-    // Assert
     expect(result.isError).toBe(true)
-    expect(parseText(result).error.message).toMatch(
-      /^The PNG of node 1:2 at scale 4 comes to \d+ bytes, more than the 10420224 one response carries\. Export it at a smaller scale\.$/
-    )
+    expect(parseText(result).error.message).not.toContain('nnnn')
   })
 
   it('returns an export as an image with its size', async () => {

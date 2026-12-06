@@ -1,7 +1,8 @@
 import {
   type CallToolResult,
   McpServer,
-  type RequestId,
+  SERVER_INFO_META_KEY,
+  type ServerContext,
   STDIO_DEFAULT_MAX_BUFFER_SIZE,
 } from '@modelcontextprotocol/server'
 import { z } from 'zod'
@@ -10,7 +11,7 @@ import { type Bridge } from './bridge.js'
 import { type CommandResult, MAX_TIMEOUT_MS } from './protocol.js'
 import { TOKEN_PATH } from './token.js'
 
-const SERVER_VERSION = '2.0.0'
+const SERVER_INFO = { name: 'figma-mcp-bridge', version: '2.0.0' }
 
 // Modern protocol only: a client that offers only the 2025 initialize handshake is refused.
 export const SERVE_OPTIONS = { legacy: 'reject' } as const
@@ -45,12 +46,11 @@ const timeoutParameter = z
 
 const toMilliseconds = (seconds: number): number => Math.round(seconds * 1000)
 
-// An SDK v2 client closes its stdio connection when a line outgrows its read buffer, STDIO_DEFAULT_MAX_BUFFER_SIZE.
-// The buffer holds the line's unread bytes plus the incoming chunk, which can also carry the start of the next
-// message, and Node reads a pipe at most 64 KiB at a time (libuv's read size, measured on Node 24). That margin also
-// covers the result type and server info the SDK adds to each result.
-const PIPE_CHUNK_BYTES = 64 * 1024
-const MAX_LINE_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - PIPE_CHUNK_BYTES
+// An SDK v2 client closes its stdio connection, losing every call in flight, when a line outgrows its read buffer
+// (STDIO_DEFAULT_MAX_BUFFER_SIZE). The buffer holds a line's unread bytes plus the whole incoming chunk, which can also
+// carry the start of the next message, so one read stays in reserve: 64 KiB, libuv's read size (measured on Node 24).
+const READ_CHUNK_BYTES = 64 * 1024
+export const MAX_LINE_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - READ_CHUNK_BYTES
 
 const textResult = (value: unknown, isError = false): CallToolResult => ({
   isError,
@@ -60,23 +60,37 @@ const textResult = (value: unknown, isError = false): CallToolResult => ({
 const errorResult = (result: Extract<CommandResult, { ok: false }>): CallToolResult =>
   textResult({ error: result.error, logs: result.logs }, true)
 
-// Replaces a result whose JSON-RPC line would not fit with an error that says what was lost.
-const deliverable = (id: RequestId, result: CallToolResult, tooLarge: (size: string) => string): CallToolResult => {
-  const bytes = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id, result })) + 1
+// The SDK stamps a result with resultType and the server info unless the handler did, so stamping here makes the
+// measured line the one it sends.
+const stamp = (result: CallToolResult): CallToolResult => ({
+  ...result,
+  resultType: 'complete',
+  _meta: { [SERVER_INFO_META_KEY]: SERVER_INFO },
+})
 
-  if (bytes <= MAX_LINE_BYTES) {
-    return result
+// Wraps a tool handler so every result fits in one stdio line. A larger one becomes an error carrying the tool's
+// advice and the sizes, never caller input, so the replacement is small whatever the request held.
+const fitted =
+  <TArguments>(
+    tooLarge: (isError: boolean) => string,
+    handler: (args: TArguments, ctx: ServerContext) => Promise<CallToolResult>
+  ) =>
+  async (args: TArguments, ctx: ServerContext): Promise<CallToolResult> => {
+    const result = stamp(await handler(args, ctx))
+    const bytes = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: ctx.mcpReq.id, result })) + 1
+
+    if (bytes <= MAX_LINE_BYTES) {
+      return result
+    }
+
+    const message = `${tooLarge(result.isError === true)} It comes to ${bytes} bytes; one response carries ${MAX_LINE_BYTES}.`
+
+    return stamp(textResult({ error: { message } }, true))
   }
-
-  return textResult(
-    { error: { message: tooLarge(`${bytes} bytes, more than the ${MAX_LINE_BYTES} one response carries`) } },
-    true
-  )
-}
 
 // serveStdio calls this once per client connection; the bridge is shared, so it is created once outside.
 export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpServer => {
-  const server = new McpServer({ name: 'figma-mcp-bridge', version: SERVER_VERSION }, { instructions: INSTRUCTIONS })
+  const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS })
 
   server.registerTool(
     'figma_status',
@@ -90,16 +104,19 @@ export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpSer
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async (_arguments, ctx) => {
-      const status = await bridge.status(ctx.mcpReq.signal)
+    fitted(
+      () => 'The status is too large for one MCP response.',
+      async (_arguments, ctx) => {
+        const status = await bridge.status(ctx.mcpReq.signal)
 
-      // A token the bridge cannot use stops it for good; every tool reports it, this one included.
-      if (status.role === 'unavailable') {
-        return textResult({ error: { message: status.error } }, true)
+        // A token the bridge cannot use stops it for good; every tool reports it, this one included.
+        if (status.role === 'unavailable') {
+          return textResult({ error: { message: status.error } }, true)
+        }
+
+        return textResult({ ...status, tokenFile: TOKEN_PATH })
       }
-
-      return textResult({ ...status, tokenFile: TOKEN_PATH })
-    }
+    )
   )
 
   server.registerTool(
@@ -129,32 +146,25 @@ export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpSer
       // A script reaches the whole Plugin API, which can open URLs and import from published libraries.
       annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true },
     },
-    async ({ code, timeoutSeconds, session }, ctx) => {
-      const result = await bridge.request(
-        session ?? null,
-        { kind: 'run', code },
-        toMilliseconds(timeoutSeconds),
-        ctx.mcpReq.signal
-      )
-
-      if (!result.ok) {
-        return deliverable(
-          ctx.mcpReq.id,
-          errorResult(result),
-          (size) =>
-            `The script failed, and its error and logs come to ${size}. Log less; the script may have changed the ` +
-            'file before it failed, so inspect the file before running it again.'
+    fitted(
+      (isError) =>
+        isError
+          ? 'The script failed, and its error and logs are too large for one MCP response. Log less; the script ' +
+            'may have changed the file before it failed, so inspect the file before running it again.'
+          : 'The script ran, but its result is too large for one MCP response, so only the result was not ' +
+            'delivered. Its edits are in the file: return only the values you need rather than running the same ' +
+            'edits again.',
+      async ({ code, timeoutSeconds, session }, ctx) => {
+        const result = await bridge.request(
+          session ?? null,
+          { kind: 'run', code },
+          toMilliseconds(timeoutSeconds),
+          ctx.mcpReq.signal
         )
-      }
 
-      return deliverable(
-        ctx.mcpReq.id,
-        textResult({ value: result.value, logs: result.logs }),
-        (size) =>
-          `The script ran, but its result comes to ${size}, so only the result was not delivered. Its edits are in ` +
-          'the file: return only the values you need rather than running the same edits again.'
-      )
-    }
+        return result.ok ? textResult({ value: result.value, logs: result.logs }) : errorResult(result)
+      }
+    )
   )
 
   server.registerTool(
@@ -171,35 +181,33 @@ export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpSer
       }),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async ({ nodeId, scale, timeoutSeconds, session }, ctx) => {
-      const result = await bridge.request(
-        session ?? null,
-        { kind: 'export', nodeId, scale },
-        toMilliseconds(timeoutSeconds),
-        ctx.mcpReq.signal
-      )
-
-      if (!result.ok) {
-        return deliverable(
-          ctx.mcpReq.id,
-          errorResult(result),
-          (size) => `The export failed, and its error comes to ${size}.`
+    fitted(
+      (isError) =>
+        isError
+          ? 'The export failed, and its error is too large for one MCP response.'
+          : 'The PNG is too large for one MCP response: export the node at a smaller scale.',
+      async ({ nodeId, scale, timeoutSeconds, session }, ctx) => {
+        const result = await bridge.request(
+          session ?? null,
+          { kind: 'export', nodeId, scale },
+          toMilliseconds(timeoutSeconds),
+          ctx.mcpReq.signal
         )
-      }
 
-      const image = ExportValueSchema.parse(result.value)
+        if (!result.ok) {
+          return errorResult(result)
+        }
 
-      return deliverable(
-        ctx.mcpReq.id,
-        {
+        const image = ExportValueSchema.parse(result.value)
+
+        return {
           content: [
             { type: 'image', data: image.base64, mimeType: 'image/png' },
             { type: 'text', text: `Node ${nodeId} at scale ${scale}: ${image.width} × ${image.height} px` },
           ],
-        },
-        (size) => `The PNG of node ${nodeId} at scale ${scale} comes to ${size}. Export it at a smaller scale.`
-      )
-    }
+        }
+      }
+    )
   )
 
   return server
