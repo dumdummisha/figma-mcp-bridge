@@ -1,3 +1,4 @@
+import { once } from 'node:events'
 import { createServer, type Server, type Socket } from 'node:net'
 
 import { type WebSocket, WebSocketServer } from 'ws'
@@ -9,21 +10,17 @@ interface IListener {
   close: () => Promise<void>
 }
 
-// Resolves with the port the server bound while it holds it, and rejects on a bind error.
-export const boundPort = (server: Server | WebSocketServer): Promise<number> =>
-  new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.once('listening', () => {
-      server.off('error', reject)
-      const address = server.address()
+// Resolves with the port the server bound while it holds it; a bind error rejects.
+export const boundPort = async (server: Server | WebSocketServer): Promise<number> => {
+  await once(server, 'listening')
+  const address = server.address()
 
-      if (typeof address === 'object' && address !== null) {
-        resolve(address.port)
-      } else {
-        reject(new Error('The server is not listening on a TCP port'))
-      }
-    })
-  })
+  if (typeof address !== 'object' || address === null) {
+    throw new Error('The server is not listening on a TCP port')
+  }
+
+  return address.port
+}
 
 // Accepts connections on 127.0.0.1 and never answers, like a program squatting on the port.
 export const listenSilently = async (): Promise<IListener & { connections: () => number }> => {

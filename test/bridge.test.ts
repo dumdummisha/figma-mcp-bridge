@@ -340,6 +340,8 @@ describe('Hub', () => {
     expect(second).toEqual({ ok: true, value: { kind: 'run', code: 'two' }, logs: [] })
   })
 
+  // This shows the hub releases its bookkeeping for a cancelled id. It is not a promise that reusing an id at once is
+  // safe: a response the hub already wrote can still be in transit. The shipped agent never reuses an id.
   it('releases a request an agent cancels, so its id can be used again', async () => {
     // Arrange - the plugin leaves the first request unanswered and answers the second
     const { port } = await startHub()
@@ -395,7 +397,9 @@ describe('Hub', () => {
     // Arrange - a complete request answered with 426, then half of a second one on the same connection
     const { hub, port } = await startHub()
     const socket = connect(port, '127.0.0.1')
-    cleanups.push(() => socket.destroy())
+    cleanups.push(() => {
+      socket.destroy()
+    })
     const closed = new Promise((resolve) => socket.once('close', resolve))
     const answered = new Promise((resolve) => socket.once('data', resolve))
     socket.write('GET / HTTP/1.1\r\nHost: localhost\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n')
@@ -467,19 +471,20 @@ describe('Bridge', () => {
     const commands: unknown[] = []
     await connectPlugin(port, 'file-1', (command) => {
       commands.push(command)
-      return null
+      return { ok: true, value: 'done', logs: [] }
     })
     const cancel = new AbortController()
     cancel.abort()
 
-    // Act
-    const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, cancel.signal)
+    // Act - a known command follows, so its answer proves the plugin has seen everything sent before it
+    const result = await bridge.request(null, { kind: 'run', code: 'cancelled' }, TIMEOUT_MS, cancel.signal)
+    await bridge.request(null, { kind: 'run', code: 'known' }, TIMEOUT_MS, UNCANCELLED)
 
     // Assert
     expect(result.ok ? null : result.error.message).toBe(
       'The request was cancelled. The command was not sent to Figma.'
     )
-    expect(commands).toStrictEqual([])
+    expect(commands).toStrictEqual([{ kind: 'run', code: 'known' }])
   })
 
   it("gives up on a hub that never answers at the caller's timeout, and tells it to release the request", async () => {

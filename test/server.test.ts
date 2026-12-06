@@ -64,20 +64,28 @@ const connect = async (
   return client
 }
 
-const parseText = (result: Awaited<ReturnType<Client['callTool']>>) => {
-  const [block] = result.content as { type: string; text: string }[]
+// A JSON result or domain error is exactly one text block.
+const parseText = (result: Awaited<ReturnType<Client['callTool']>>): { error: { message: string } } => {
+  expect(result.content).toStrictEqual([{ type: 'text', text: expect.any(String) }])
+  const [block] = result.content as [{ text: string }]
 
-  return JSON.parse(block?.text ?? 'null') as { error: { message: string } }
+  return JSON.parse(block.text) as { error: { message: string } }
 }
 
 describe('createServer', () => {
-  it('serves protocol 2026-07-28 with instructions and annotated tools', async () => {
+  it('serves protocol 2026-07-28 with brief instructions, annotated tools and the package version', async () => {
     const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
+    const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
+      version: string
+    }
 
     const { tools } = await client.listTools()
 
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
+    expect(client.getServerVersion()?.version).toBe(version)
+    // 512 characters is this server's brevity target for instructions.
     expect(client.getInstructions()).toContain('figma_status')
+    expect(client.getInstructions()?.length).toBeLessThanOrEqual(512)
     expect(tools.map((tool) => [tool.name, tool.annotations])).toStrictEqual([
       ['figma_status', { readOnlyHint: true, openWorldHint: false }],
       ['figma_run_script', { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }],
@@ -94,19 +102,17 @@ describe('createServer', () => {
     })
   })
 
-  it('keeps the instructions within the server brevity target of 512 characters', async () => {
-    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
+  it('returns a rejected status as a plain-text error result', async () => {
+    const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
+    const client = await connect({
+      ...bridge,
+      status: () => Promise.reject(new Error('The bridge hub did not list the sessions')),
+    })
 
-    expect(client.getInstructions()?.length).toBeLessThanOrEqual(512)
-  })
+    const result = await client.callTool({ name: 'figma_status', arguments: {} })
 
-  it('reports the package version', async () => {
-    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
-    const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
-      version: string
-    }
-
-    expect(client.getServerVersion()?.version).toBe(version)
+    expect(result.isError).toBe(true)
+    expect(result.content).toStrictEqual([{ type: 'text', text: 'The bridge hub did not list the sessions' }])
   })
 
   it('runs a script with the timeout in whole milliseconds and returns its value and logs', async () => {
