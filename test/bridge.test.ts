@@ -553,8 +553,15 @@ describe('Bridge', () => {
     const bridge = await startBridge(impostor.port)
     const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
-    expect((await bridge.status(UNCANCELLED)).role).toBe('connecting')
-    expect(result.ok ? null : result.error.message).toContain('could not prove it knows the bridge token')
+    const lastError = `The process listening on port ${impostor.port} could not prove it knows the bridge token`
+    const next =
+      `The bridge retries every 1 s. If this persists, the program holding port ${impostor.port} is not a bridge ` +
+      `hub with this session's token (an older agent session or another program); lsof -nP -iTCP:${impostor.port} ` +
+      'names it. Running the Figma plugin does not fix this'
+    expect(await bridge.status(UNCANCELLED)).toStrictEqual({ role: 'connecting', lastError, next, port: impostor.port })
+    expect(result.ok ? null : result.error.message).toBe(
+      `The bridge is not connected: ${lastError}. ${next}. The command was not sent to Figma.`
+    )
     expect(JSON.stringify(impostor.hellos)).not.toContain(TOKEN)
   })
 
@@ -580,6 +587,24 @@ describe('Bridge', () => {
 })
 
 describe('Bridge startup', () => {
+  it('gives a bind failure other than a taken port its own remedy', async () => {
+    // Arrange - a port outside the TCP range fails to bind without any program holding it
+    const bridge = await startBridge(65_536)
+
+    // Act
+    const status = await bridge.status(UNCANCELLED)
+
+    // Assert
+    expect(status).toStrictEqual({
+      role: 'connecting',
+      lastError: expect.stringContaining('65536'),
+      next:
+        'The bridge retries every 1 s. If this persists, check that the loopback interface is up and that this ' +
+        'process may listen on it. Running the Figma plugin does not fix this',
+      port: 65_536,
+    })
+  })
+
   it('opens no socket and reports why when the token cannot be loaded', async () => {
     // Arrange - a listener on the port would see any attempt to join it
     const silent = await listenSilently()
@@ -614,10 +639,10 @@ describe('Bridge startup', () => {
     // Assert
     expect(await bridge.status(UNCANCELLED)).toStrictEqual({
       role: 'starting',
-      next: 'The bridge is loading its token; call figma_status again.',
+      next: 'The bridge is loading its token; try again in a moment',
     })
     expect(result.ok ? null : result.error.message).toBe(
-      'The bridge is still loading its token; try again in a moment. The command was not sent to Figma.'
+      'The bridge is loading its token; try again in a moment. The command was not sent to Figma.'
     )
   })
 })

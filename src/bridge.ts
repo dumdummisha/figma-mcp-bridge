@@ -576,30 +576,35 @@ class RemoteAgent {
   }
 }
 
-type BridgeState =
-  | { role: 'starting' }
-  | { role: 'unavailable'; error: string }
-  | { role: 'connecting'; lastError: string | null }
-  | { role: 'hub'; hub: Hub; port: number }
-  | { role: 'agent'; agent: RemoteAgent }
-
-// What figma_status reports; `next` is the action that gets the bridge to a connected file.
+// What figma_status reports. Until the bridge is connected, `next` says why a command is not sent and what to do.
 export type BridgeStatus =
   | { role: 'starting'; next: string }
   | { role: 'unavailable'; error: string }
-  | { role: 'connecting'; port: number; lastError: string | null; next: string }
+  | { role: 'connecting'; lastError: string | null; next: string; port: number }
   | { role: 'hub' | 'agent'; port: number; sessions: SessionInfo[]; next?: string }
+
+type BridgeState =
+  | { role: 'starting'; next: string }
+  | { role: 'unavailable'; error: string }
+  | { role: 'connecting'; lastError: string | null; next: string }
+  | { role: 'hub'; hub: Hub; port: number }
+  | { role: 'agent'; agent: RemoteAgent }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 const NO_FILE_ADVICE =
-  'No Figma file is connected: run Plugins › Development › Figma MCP Bridge in the file, in the Figma desktop app.'
+  'No Figma file is connected: run Plugins › Development › Figma MCP Bridge in the file, in the Figma desktop app'
 
-// A failed election is not something the plugin can fix, so the advice points at the port instead.
-const retryAdvice = (port: number): string =>
-  `The bridge retries every ${RECONNECT_DELAY_MS / 1000} s. If this persists, the program holding port ${port} is not ` +
-  `a bridge hub with this session's token (an older agent session or another program); lsof -nP -iTCP:${port} ` +
-  'names it. Running the Figma plugin does not fix this'
+// The plugin cannot fix a failed election, so each remedy names what can, by the cause the bridge observed.
+const portAdvice = (port: number): string =>
+  `If this persists, the program holding port ${port} is not a bridge hub with this session's token (an older ` +
+  `agent session or another program); lsof -nP -iTCP:${port} names it. Running the Figma plugin does not fix this`
+
+const BIND_ADVICE =
+  'If this persists, check that the loopback interface is up and that this process may listen on it. Running the ' +
+  'Figma plugin does not fix this'
+
+const HUB_LOST_ADVICE = 'The hub session ended; this session takes over or joins the next hub'
 
 const connected = (role: 'hub' | 'agent', port: number, sessions: SessionInfo[]): BridgeStatus =>
   sessions.length === 0 ? { role, port, sessions, next: NO_FILE_ADVICE } : { role, port, sessions }
@@ -608,7 +613,7 @@ const connected = (role: 'hub' | 'agent', port: number, sessions: SessionInfo[])
 // becomes the hub that plugins connect to; the others connect to it as agents, and one of them takes over when the hub
 // exits.
 export class Bridge {
-  private state: BridgeState = { role: 'starting' }
+  private state: BridgeState = { role: 'starting', next: 'The bridge is loading its token; try again in a moment' }
   private retryTimer: NodeJS.Timeout | undefined
   // Aborted by close(), so a handshake still in flight ends at once instead of at its deadline.
   private readonly closing = new AbortController()
@@ -634,57 +639,54 @@ export class Bridge {
       return
     }
 
-    this.state = { role: 'connecting', lastError: null }
+    this.state = {
+      role: 'connecting',
+      lastError: null,
+      next: 'The bridge is joining or starting the hub; try again in a moment',
+    }
     await this.elect(token)
   }
 
-  status(signal: AbortSignal): Promise<BridgeStatus> {
-    switch (this.state.role) {
-      case 'starting':
-        return Promise.resolve({ role: 'starting', next: 'The bridge is loading its token; call figma_status again.' })
-      case 'unavailable':
-        return Promise.resolve(this.state)
-      case 'connecting': {
-        const { lastError } = this.state
-        const next =
-          lastError === null
-            ? 'The bridge is joining or starting the hub; call figma_status again.'
-            : `${retryAdvice(this.port)}.`
+  async status(signal: AbortSignal): Promise<BridgeStatus> {
+    const { state } = this
 
-        return Promise.resolve({ role: 'connecting', port: this.port, lastError, next })
-      }
+    switch (state.role) {
       case 'hub':
-        return Promise.resolve(connected('hub', this.state.port, this.state.hub.sessions()))
+        return connected('hub', state.port, state.hub.sessions())
       case 'agent':
-        return this.state.agent.sessions(signal).then((sessions) => connected('agent', this.port, sessions))
+        return connected('agent', this.port, await state.agent.sessions(signal))
+      case 'connecting':
+        return { ...state, port: this.port }
+      default:
+        return state
     }
   }
 
-  request(session: string | null, command: Command, timeoutMs: number, signal: AbortSignal): Promise<CommandResult> {
+  async request(
+    session: string | null,
+    command: Command,
+    timeoutMs: number,
+    signal: AbortSignal
+  ): Promise<CommandResult> {
+    const { state } = this
+
     if (signal.aborted) {
-      return Promise.resolve(notSent('The request was cancelled'))
+      return notSent('The request was cancelled')
     }
 
-    switch (this.state.role) {
-      case 'starting':
-        return Promise.resolve(notSent('The bridge is still loading its token; try again in a moment'))
-      case 'unavailable':
-        return Promise.resolve(failure(this.state.error))
-      case 'connecting': {
-        const { lastError } = this.state
-
-        return Promise.resolve(
-          notSent(
-            lastError === null
-              ? 'The bridge is still joining or starting the hub; try again in a moment'
-              : `The bridge is not connected: ${lastError}. ${retryAdvice(this.port)}`
-          )
-        )
-      }
+    switch (state.role) {
       case 'hub':
-        return this.state.hub.request(session, command, timeoutMs, signal)
+        return state.hub.request(session, command, timeoutMs, signal)
       case 'agent':
-        return this.state.agent.request(session, command, timeoutMs, signal)
+        return state.agent.request(session, command, timeoutMs, signal)
+      case 'unavailable':
+        return failure(state.error)
+      case 'connecting':
+        return notSent(
+          state.lastError === null ? state.next : `The bridge is not connected: ${state.lastError}. ${state.next}`
+        )
+      case 'starting':
+        return notSent(state.next)
     }
   }
 
@@ -713,7 +715,7 @@ export class Bridge {
         return
       }
 
-      this.retry(token, error)
+      this.retry(token, error, BIND_ADVICE)
       return
     }
 
@@ -732,7 +734,7 @@ export class Bridge {
     try {
       agent = await RemoteAgent.connect(this.port, token, this.closing.signal)
     } catch (error) {
-      this.retry(token, error)
+      this.retry(token, error, portAdvice(this.port))
       return
     }
 
@@ -743,15 +745,16 @@ export class Bridge {
     }
 
     this.state = { role: 'agent', agent }
-    agent.onClose(() => this.retry(token, new Error('Lost the connection to the bridge hub')))
+    agent.onClose(() => this.retry(token, new Error('Lost the connection to the bridge hub'), HUB_LOST_ADVICE))
   }
 
-  private retry(token: string, error: unknown): void {
+  private retry(token: string, error: unknown, advice: string): void {
     if (this.closing.signal.aborted) {
       return
     }
 
-    this.state = { role: 'connecting', lastError: messageOf(error) }
+    const next = `The bridge retries every ${RECONNECT_DELAY_MS / 1000} s. ${advice}`
+    this.state = { role: 'connecting', lastError: messageOf(error), next }
     this.retryTimer = setTimeout(() => void this.elect(token), RECONNECT_DELAY_MS)
   }
 }
