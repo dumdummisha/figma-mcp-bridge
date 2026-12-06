@@ -61,20 +61,26 @@
 <script>
   // Must match BRIDGE_PORT in src/protocol.ts and devAllowedDomains in manifest.json.
   const PORT = 38547
+  // Must match MAX_MESSAGE_BYTES in src/protocol.ts: the largest message the hub accepts.
+  const MAX_MESSAGE_BYTES = 100 * 1024 * 1024
   // Retrying a refused localhost connection is cheap; a second keeps the gap short after the server restarts.
   const RECONNECT_MS = 1000
   // Close codes the hub sends (src/bridge.ts).
   const CLOSE_UNAUTHORIZED = 4001
   const CLOSE_REPLACED = 4002
+  const HEX_SECRET = /^[0-9a-f]{64}$/
 
   const dot = document.getElementById('dot')
   const title = document.getElementById('title')
   const detail = document.getElementById('detail')
   const form = document.getElementById('form')
   const tokenInput = document.getElementById('token')
-  let token = null
   let file = null
-  let socket = null
+  // The current connection: its socket, its handshake nonces, the hub proof the sandbox expects, and whether the hub
+  // has proved itself. Requests are relayed only on an authenticated connection.
+  let connection = null
+  // Which socket each request relayed to the sandbox came from, so its answer goes back on that socket or nowhere.
+  const requestSockets = new Map()
 
   const show = (state, heading, text) => {
     dot.dataset.state = state
@@ -82,25 +88,76 @@
     detail.textContent = text
   }
 
-  const connect = () => {
-    socket = new WebSocket(`ws://localhost:${PORT}`)
-    socket.onopen = () => socket.send(JSON.stringify({ type: 'hello', role: 'plugin', token, file }))
-    socket.onmessage = (event) => {
-      const message = JSON.parse(event.data)
+  const askForToken = (heading) => {
+    show('error', heading, 'Paste the token from ~/.figma-mcp-bridge/token.')
+    form.hidden = false
+  }
 
-      if (message.type === 'welcome') {
+  const createNonce = () =>
+    Array.from(crypto.getRandomValues(new Uint8Array(32)), (byte) => byte.toString(16).padStart(2, '0')).join('')
+
+  const toSandbox = (message) => parent.postMessage({ pluginMessage: message }, '*')
+
+  const parseJson = (text) => {
+    try {
+      return JSON.parse(text)
+    } catch {
+      return null
+    }
+  }
+
+  const connect = () => {
+    const socket = new WebSocket(`ws://localhost:${PORT}`)
+    const current = { socket, hubNonce: null, clientNonce: null, hubProof: null, isAuthenticated: false, failure: null }
+    connection = current
+
+    socket.onmessage = (event) => {
+      const message = parseJson(event.data)
+
+      if (message === null || typeof message.type !== 'string') {
+        return
+      }
+
+      if (message.type === 'challenge' && current.hubNonce === null && HEX_SECRET.test(message.nonce)) {
+        current.hubNonce = message.nonce
+        current.clientNonce = createNonce()
+        toSandbox({ type: 'prove', hubNonce: current.hubNonce, clientNonce: current.clientNonce })
+        return
+      }
+
+      if (message.type === 'welcome' && current.hubProof !== null && !current.isAuthenticated) {
+        if (message.proof !== current.hubProof) {
+          current.failure = `The program on port ${PORT} could not prove it knows the bridge token.`
+          socket.close()
+          return
+        }
+
+        current.isAuthenticated = true
         show('connected', 'Connected', `${file.name}: agents can edit this file while this window is open.`)
         return
       }
 
-      if (message.type === 'request') {
-        parent.postMessage({ pluginMessage: message }, '*')
+      if (message.type === 'request' && current.isAuthenticated && typeof message.id === 'string') {
+        requestSockets.set(message.id, socket)
+        toSandbox(message)
       }
     }
+
     socket.onclose = (event) => {
+      current.isAuthenticated = false
+
+      for (const [id, requestSocket] of requestSockets) {
+        if (requestSocket === socket) {
+          requestSockets.delete(id)
+        }
+      }
+
+      if (connection !== current) {
+        return
+      }
+
       if (event.code === CLOSE_UNAUTHORIZED) {
-        show('error', 'Token rejected', 'Paste the token from ~/.figma-mcp-bridge/token.')
-        form.hidden = false
+        askForToken('Token rejected')
         return
       }
 
@@ -109,48 +166,111 @@
         return
       }
 
-      show('waiting', 'Waiting for the MCP server', 'Start an agent session that has figma-mcp-bridge configured.')
+      if (current.failure !== null) {
+        show('error', 'Untrusted server', current.failure)
+      } else {
+        show('waiting', 'Waiting for the MCP server', 'Start an agent session that has figma-mcp-bridge configured.')
+      }
+
       setTimeout(connect, RECONNECT_MS)
     }
   }
 
+  // Sends the sandbox's answer on the socket its request came from, if that connection is still the live one.
+  const relayResponse = (message) => {
+    const socket = requestSockets.get(message.id)
+    requestSockets.delete(message.id)
+
+    if (connection === null || socket !== connection.socket || !connection.isAuthenticated) {
+      return
+    }
+
+    let text = JSON.stringify(message)
+    const size = new TextEncoder().encode(text).length
+
+    if (size > MAX_MESSAGE_BYTES) {
+      const error = `The result is ${size} bytes, more than the ${MAX_MESSAGE_BYTES} the bridge accepts; return less, or export at a smaller scale.`
+      text = JSON.stringify({
+        type: 'response',
+        id: message.id,
+        result: { ok: false, error: { message: error }, logs: [] },
+      })
+    }
+
+    socket.send(text)
+  }
+
   form.onsubmit = (event) => {
     event.preventDefault()
-    token = tokenInput.value.trim()
+    const token = tokenInput.value.trim()
 
     if (token.length === 0) {
       return
     }
 
     tokenInput.value = ''
-    form.hidden = true
-    parent.postMessage({ pluginMessage: { type: 'saveToken', token } }, '*')
-    connect()
+    toSandbox({ type: 'saveToken', token })
   }
 
+  // Figma delivers the sandbox's messages without the parent window as their source (measured in Figma desktop), so
+  // messages are checked by shape instead.
   window.onmessage = (event) => {
-    const message = event.data.pluginMessage
+    const message = typeof event.data === 'object' && event.data !== null ? event.data.pluginMessage : null
 
-    if (message === undefined) {
+    if (typeof message !== 'object' || message === null || typeof message.type !== 'string') {
       return
     }
 
     if (message.type === 'init') {
       file = message.file
 
-      if (message.token === null) {
-        show('error', 'Token needed', 'Paste the token from ~/.figma-mcp-bridge/token.')
-        form.hidden = false
-        return
+      if (message.hasToken) {
+        connect()
+      } else {
+        askForToken('Token needed')
       }
 
-      token = message.token
+      return
+    }
+
+    if (message.type === 'tokenInvalid') {
+      askForToken('Not a bridge token')
+      return
+    }
+
+    if (message.type === 'tokenSaved') {
+      form.hidden = true
+
+      if (connection !== null) {
+        connection.socket.onclose = null
+        connection.socket.close()
+      }
+
       connect()
       return
     }
 
-    if (message.type === 'response' && socket !== null && socket.readyState === WebSocket.OPEN) {
-      socket.send(JSON.stringify(message))
+    if (message.type === 'proof' && connection !== null && message.clientNonce === connection.clientNonce) {
+      if (message.proof === null) {
+        askForToken('Token needed')
+        connection.socket.onclose = null
+        connection.socket.close()
+        return
+      }
+
+      connection.hubProof = message.hubProof
+
+      if (connection.socket.readyState === WebSocket.OPEN) {
+        connection.socket.send(
+          JSON.stringify({ type: 'hello', role: 'plugin', nonce: connection.clientNonce, proof: message.proof, file })
+        )
+      }
+
+      return
+    }
+
+    if (message.type === 'response' && typeof message.id === 'string') {
+      relayResponse(message)
     }
   }
 </script>

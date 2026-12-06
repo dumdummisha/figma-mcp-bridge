@@ -4,8 +4,8 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { z } from 'zod'
 
 import { Bridge } from './bridge.js'
-import { BRIDGE_PORT, type CommandResult } from './protocol.js'
-import { loadToken, TOKEN_PATH } from './token.js'
+import { BRIDGE_PORT, type CommandResult, MAX_TIMEOUT_MS } from './protocol.js'
+import { loadToken, TOKEN_DIRECTORY, TOKEN_PATH } from './token.js'
 
 const ExportValueSchema = z.object({ base64: z.string(), width: z.number(), height: z.number() })
 
@@ -17,9 +17,12 @@ const sessionParameter = z
 const timeoutParameter = z
   .number()
   .positive()
+  .max(MAX_TIMEOUT_MS / 1000)
   .describe(
     'Seconds to wait for Figma to answer. Figma cannot be interrupted, so a script that outlives this keeps running in the file.'
   )
+
+const toMilliseconds = (seconds: number): number => Math.round(seconds * 1000)
 
 const errorContent = (result: Extract<CommandResult, { ok: false }>) => ({
   isError: true,
@@ -27,7 +30,7 @@ const errorContent = (result: Extract<CommandResult, { ok: false }>) => ({
 })
 
 const main = async (): Promise<void> => {
-  const bridge = new Bridge(await loadToken(), BRIDGE_PORT)
+  const bridge = new Bridge(await loadToken(TOKEN_DIRECTORY), BRIDGE_PORT)
   const server = new McpServer({ name: 'figma-mcp-bridge', version: '1.0.0' })
 
   server.registerTool(
@@ -52,13 +55,17 @@ const main = async (): Promise<void> => {
       description:
         'Run JavaScript against the Figma Plugin API in a connected file. `code` is the body of an async function with ' +
         '`figma` and `console` in scope; `await` works and `return` sends a value back. The returned value is serialized as ' +
-        'JSON: scene nodes become { id, name, type }, typed arrays become base64 strings. console.log lines come back as ' +
-        'logs. The plugin uses dynamic page loading: use figma.getNodeByIdAsync, figma.setCurrentPageAsync and ' +
-        'page.loadAsync() before reading another page, and figma.loadFontAsync before editing text. Each run is one undo step.',
+        'JSON: an object with a string `id`, a string `type` and a boolean `removed` (a node) becomes { id, name, type }, ' +
+        'a Uint8Array becomes a base64 string, a bigint a decimal string, and a circular reference "[circular]". ' +
+        'console.log lines come back as logs. The plugin uses dynamic page loading: use figma.getNodeByIdAsync, ' +
+        'figma.setCurrentPageAsync and page.loadAsync() before reading another page, and figma.loadFontAsync before ' +
+        'editing text. One command runs at a time per file; a second one fails as busy until the first finishes, even ' +
+        'when its caller stopped waiting. The edits a run makes before it returns or throws are one undo step; an error ' +
+        'does not roll them back.',
       inputSchema: { code: z.string().min(1), timeoutSeconds: timeoutParameter, session: sessionParameter },
     },
     async ({ code, timeoutSeconds, session }) => {
-      const result = await bridge.request(session ?? null, { kind: 'run', code }, timeoutSeconds * 1000)
+      const result = await bridge.request(session ?? null, { kind: 'run', code }, toMilliseconds(timeoutSeconds))
 
       if (!result.ok) {
         return errorContent(result)
@@ -81,7 +88,11 @@ const main = async (): Promise<void> => {
       },
     },
     async ({ nodeId, scale, timeoutSeconds, session }) => {
-      const result = await bridge.request(session ?? null, { kind: 'export', nodeId, scale }, timeoutSeconds * 1000)
+      const result = await bridge.request(
+        session ?? null,
+        { kind: 'export', nodeId, scale },
+        toMilliseconds(timeoutSeconds)
+      )
 
       if (!result.ok) {
         return errorContent(result)
@@ -98,8 +109,9 @@ const main = async (): Promise<void> => {
     }
   )
 
-  await bridge.start()
+  // The MCP connection comes up at once; until the bridge has joined or become the hub, the tools say it is connecting.
   await server.connect(new StdioServerTransport())
+  void bridge.start()
 
   const shutdown = (): void => {
     void bridge.close().then(() => process.exit(0))

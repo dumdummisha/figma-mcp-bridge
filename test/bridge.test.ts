@@ -1,13 +1,14 @@
 import { readFileSync } from 'node:fs'
-import { createServer } from 'node:net'
+import { createServer, type Server, type Socket } from 'node:net'
 
 import { afterEach, describe, expect, it } from 'vitest'
-import { WebSocket } from 'ws'
+import { WebSocket, WebSocketServer } from 'ws'
 
-import { Bridge, Hub } from '../src/bridge.js'
-import { BRIDGE_PORT, type CommandResult } from '../src/protocol.js'
+import { Bridge, HANDSHAKE_TIMEOUT_MS, Hub } from '../src/bridge.js'
+import { createNonce, createProof, isValidProof, type ProofLabel } from '../src/handshake.js'
+import { BRIDGE_PORT, type CommandResult, MAX_MESSAGE_BYTES } from '../src/protocol.js'
 
-const TOKEN = 'test-token'
+const TOKEN = createNonce()
 const TIMEOUT_MS = 2000
 
 const cleanups: (() => Promise<void> | void)[] = []
@@ -44,58 +45,135 @@ const startBridge = async (port: number): Promise<Bridge> => {
   return bridge
 }
 
-// A stand-in for the Figma plugin: it authenticates, then answers every request with `answer`.
-const connectPlugin = (
-  port: number,
-  fileKey: string | null,
-  answer: (command: unknown) => CommandResult | null = () => ({ ok: true, value: 'done', logs: [] })
-): Promise<WebSocket> =>
-  new Promise((resolve, reject) => {
-    const socket = new WebSocket(`ws://127.0.0.1:${port}`)
-    cleanups.push(() => socket.terminate())
-    socket.once('error', reject)
-    socket.once('open', () =>
-      socket.send(
-        JSON.stringify({ type: 'hello', role: 'plugin', token: TOKEN, file: { key: fileKey, name: 'Design' } })
-      )
-    )
-    socket.on('message', (data) => {
-      const message = JSON.parse(data.toString()) as { type: string; id: string; command: unknown }
+const openSocket = (port: number): WebSocket => {
+  const socket = new WebSocket(`ws://127.0.0.1:${port}`)
+  cleanups.push(() => socket.terminate())
 
-      if (message.type === 'welcome') {
-        resolve(socket)
+  return socket
+}
+
+// Runs the client side of the handshake with `token`, and resolves once the hub has proved it knows TOKEN.
+const handshake = (socket: WebSocket, role: ProofLabel, extra: object = {}, token = TOKEN): Promise<void> =>
+  new Promise((resolve, reject) => {
+    const clientNonce = createNonce()
+    let hubNonce = ''
+    const onMessage = (data: Buffer): void => {
+      const message = JSON.parse(data.toString()) as { type: string; nonce: string; proof: string }
+
+      if (message.type === 'challenge') {
+        hubNonce = message.nonce
+        const proof = createProof(token, role, hubNonce, clientNonce)
+        socket.send(JSON.stringify({ type: 'hello', role, nonce: clientNonce, proof, ...extra }))
         return
       }
 
-      const result = answer(message.command)
+      if (message.type === 'welcome') {
+        socket.off('message', onMessage)
 
-      if (result !== null) {
-        socket.send(JSON.stringify({ type: 'response', id: message.id, result }))
+        if (isValidProof(message.proof, TOKEN, 'hub', hubNonce, clientNonce)) {
+          resolve()
+        } else {
+          reject(new Error('The hub sent a wrong proof'))
+        }
       }
-    })
+    }
+
+    socket.on('message', onMessage)
+    socket.once('error', reject)
+  })
+
+// A stand-in for the Figma plugin: it authenticates, then answers every request with `answer`.
+const connectPlugin = async (
+  port: number,
+  fileKey: string | null,
+  answer: (command: unknown, id: string) => CommandResult | null = () => ({ ok: true, value: 'done', logs: [] })
+): Promise<WebSocket> => {
+  const socket = openSocket(port)
+  await handshake(socket, 'plugin', { file: { key: fileKey, name: 'Design' } })
+  socket.on('message', (data) => {
+    const message = JSON.parse(data.toString()) as { id: string; command: unknown }
+    const result = answer(message.command, message.id)
+
+    if (result !== null) {
+      socket.send(JSON.stringify({ type: 'response', id: message.id, result }))
+    }
+  })
+
+  return socket
+}
+
+// A stand-in for another session's server, talking the agent protocol directly.
+const connectAgent = async (port: number): Promise<WebSocket> => {
+  const socket = openSocket(port)
+  await handshake(socket, 'agent')
+
+  return socket
+}
+
+const agentRequest = (socket: WebSocket, id: string): Promise<CommandResult> =>
+  new Promise((resolve) => {
+    const onMessage = (data: Buffer): void => {
+      const message = JSON.parse(data.toString()) as { id: string; result: CommandResult }
+
+      if (message.id === id) {
+        socket.off('message', onMessage)
+        resolve(message.result)
+      }
+    }
+
+    socket.on('message', onMessage)
+    socket.send(
+      JSON.stringify({
+        type: 'request',
+        id,
+        session: null,
+        command: { kind: 'run', code: '' },
+        timeoutMs: TIMEOUT_MS,
+      })
+    )
   })
 
 const closeCode = (socket: WebSocket): Promise<number> =>
   new Promise((resolve) => socket.once('close', (code) => resolve(code)))
+
+const listenRaw = (port: number, onConnection: (socket: Socket) => void): Promise<Server> =>
+  new Promise((resolve) => {
+    const sockets = new Set<Socket>()
+    const server = createServer((socket) => {
+      sockets.add(socket)
+      onConnection(socket)
+    })
+    cleanups.push(
+      () =>
+        new Promise<void>((done) => {
+          server.close(() => done())
+
+          for (const socket of sockets) {
+            socket.destroy()
+          }
+        })
+    )
+    server.listen(port, '127.0.0.1', () => resolve(server))
+  })
 
 describe('Hub', () => {
   it('forwards a command to the connected plugin and returns its result', async () => {
     const { hub, port } = await startHub()
     await connectPlugin(port, 'file-1', (command) => ({ ok: true, value: command, logs: ['ran'] }))
 
-    const result = await hub.request(null, { kind: 'run', code: 'return 1' })
+    const result = await hub.request(null, { kind: 'run', code: 'return 1' }, TIMEOUT_MS)
 
     expect(result).toEqual({ ok: true, value: { kind: 'run', code: 'return 1' }, logs: ['ran'] })
   })
 
-  it('closes a socket whose hello carries the wrong token', async () => {
+  it('closes a socket whose proof was made with another token', async () => {
     const { port } = await startHub()
-    const socket = new WebSocket(`ws://127.0.0.1:${port}`)
-    cleanups.push(() => socket.terminate())
+    const socket = openSocket(port)
+    const closed = closeCode(socket)
 
-    socket.once('open', () => socket.send(JSON.stringify({ type: 'hello', role: 'agent', token: 'wrong' })))
+    void handshake(socket, 'agent', {}, createNonce()).catch(() => undefined)
 
-    expect(await closeCode(socket)).toBe(4001)
+    expect(await closed).toBe(4001)
   })
 
   it('refuses a connection from a web page origin', async () => {
@@ -111,10 +189,25 @@ describe('Hub', () => {
     expect(status).toBe(401)
   })
 
+  it('survives a client that sends an invalid WebSocket frame', async () => {
+    const { hub, port } = await startHub()
+    await connectPlugin(port, 'file-1')
+    const broken = openSocket(port)
+    await new Promise((resolve) => broken.once('open', resolve))
+    const closed = closeCode(broken)
+
+    // A frame with the reserved RSV2 bit set is a protocol error on the receiving side.
+    ;(Reflect.get(broken, '_socket') as Socket).write(Buffer.from([0xa1, 0x80, 0, 0, 0, 0]))
+    await closed
+    const result = await hub.request(null, { kind: 'run', code: '' }, TIMEOUT_MS)
+
+    expect(result).toEqual({ ok: true, value: 'done', logs: [] })
+  })
+
   it('reports when no file is connected', async () => {
     const { hub } = await startHub()
 
-    const result = await hub.request(null, { kind: 'run', code: '' })
+    const result = await hub.request(null, { kind: 'run', code: '' }, TIMEOUT_MS)
 
     expect(result.ok).toBe(false)
   })
@@ -125,8 +218,8 @@ describe('Hub', () => {
     await connectPlugin(port, 'file-2', () => ({ ok: true, value: 'two', logs: [] }))
     const second = hub.sessions().find((session) => session.file.key === 'file-2')
 
-    const ambiguous = await hub.request(null, { kind: 'run', code: '' })
-    const routed = await hub.request(second?.session ?? '', { kind: 'run', code: '' })
+    const ambiguous = await hub.request(null, { kind: 'run', code: '' }, TIMEOUT_MS)
+    const routed = await hub.request(second?.session ?? '', { kind: 'run', code: '' }, TIMEOUT_MS)
 
     expect(ambiguous.ok).toBe(false)
     expect(routed).toEqual({ ok: true, value: 'two', logs: [] })
@@ -147,10 +240,54 @@ describe('Hub', () => {
     const { hub, port } = await startHub()
     const plugin = await connectPlugin(port, 'file-1', () => null)
 
-    const pending = hub.request(null, { kind: 'run', code: '' })
+    const pending = hub.request(null, { kind: 'run', code: '' }, TIMEOUT_MS)
     plugin.close()
 
     expect((await pending).ok).toBe(false)
+  })
+
+  it('times a request out, and drops the late answer instead of giving it to the next request', async () => {
+    const { hub, port } = await startHub()
+    const ids: string[] = []
+    const plugin = await connectPlugin(port, 'file-1', (_command, id) => {
+      ids.push(id)
+      return null
+    })
+
+    const late = await hub.request(null, { kind: 'run', code: '' }, 50)
+    const next = hub.request(null, { kind: 'run', code: '' }, TIMEOUT_MS)
+    await expect.poll(() => ids.length).toBe(2)
+    for (const [index, id] of ids.entries()) {
+      plugin.send(JSON.stringify({ type: 'response', id, result: { ok: true, value: `answer ${index}`, logs: [] } }))
+    }
+
+    expect(late.ok).toBe(false)
+    expect(await next).toEqual({ ok: true, value: 'answer 1', logs: [] })
+  })
+
+  it('gives each agent its own answer when two agents use the same request id', async () => {
+    const { port } = await startHub()
+    const answers = ['first', 'second']
+    await connectPlugin(port, 'file-1', () => ({ ok: true, value: answers.shift(), logs: [] }))
+    const one = await connectAgent(port)
+    const two = await connectAgent(port)
+    const id = '00000000-0000-4000-8000-000000000000'
+
+    const results = await Promise.all([agentRequest(one, id), agentRequest(two, id)])
+
+    expect(results.map((result) => (result.ok ? result.value : null)).sort()).toEqual(['first', 'second'])
+  })
+
+  it('refuses a second request with an id still waiting on the same connection', async () => {
+    const { port } = await startHub()
+    await connectPlugin(port, 'file-1', () => null)
+    const agent = await connectAgent(port)
+    const id = '00000000-0000-4000-8000-000000000001'
+
+    void agentRequest(agent, id)
+    const duplicate = await agentRequest(agent, id)
+
+    expect(duplicate.ok).toBe(false)
   })
 })
 
@@ -177,10 +314,46 @@ describe('Bridge', () => {
 
     expect(result.ok).toBe(false)
   })
+
+  it('does not trust a listener that cannot prove it knows the token', async () => {
+    const port = await freePort()
+    const impostor = new WebSocketServer({ host: '127.0.0.1', port })
+    cleanups.push(() => new Promise<void>((done) => impostor.close(() => done())))
+    const hellos: unknown[] = []
+    impostor.on('connection', (socket) => {
+      socket.send(JSON.stringify({ type: 'challenge', nonce: createNonce() }))
+      socket.on('message', (data) => {
+        hellos.push(JSON.parse(data.toString()))
+        socket.send(JSON.stringify({ type: 'welcome', proof: createNonce() }))
+      })
+    })
+
+    const bridge = await startBridge(port)
+    const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS)
+
+    expect(bridge.role).toBe('connecting')
+    expect(result.ok ? null : result.error.message).toContain('could not prove it knows the bridge token')
+    expect(JSON.stringify(hellos)).not.toContain(TOKEN)
+  })
+
+  it(
+    'gives up on a listener that accepts the connection but never answers, and keeps retrying',
+    async () => {
+      const port = await freePort()
+      await listenRaw(port, () => undefined)
+
+      const bridge = await startBridge(port)
+      const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS)
+
+      expect(result.ok ? null : result.error.message).toContain('did not complete the handshake')
+    },
+    // The handshake deadline, plus as long again for the attempt to be recorded.
+    HANDSHAKE_TIMEOUT_MS * 2
+  )
 })
 
 describe('Plugin contract', () => {
-  it('uses the server port in the manifest and the plugin UI', () => {
+  it('uses the server port and message limit in the manifest and the plugin UI', () => {
     const manifest = JSON.parse(readFileSync('plugin/manifest.json', 'utf8')) as {
       networkAccess: { devAllowedDomains: string[] }
     }
@@ -191,5 +364,6 @@ describe('Plugin contract', () => {
       `ws://localhost:${BRIDGE_PORT}`,
     ])
     expect(ui).toContain(`const PORT = ${BRIDGE_PORT}`)
+    expect(ui).toContain(`const MAX_MESSAGE_BYTES = ${MAX_MESSAGE_BYTES / 1024 / 1024} * 1024 * 1024`)
   })
 })

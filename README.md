@@ -12,17 +12,19 @@ Every agent session starts its own server process. The first one binds the port 
 
 ## Tools
 
-| Tool               | What it does                                                                                                                                                                                                                                      |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `figma_status`     | Lists connected files and the session id of each.                                                                                                                                                                                                 |
-| `figma_run_script` | Runs JavaScript in a connected file: the body of an async function with `figma` and `console` in scope. The returned value comes back as JSON (scene nodes become `{ id, name, type }`), with the `console.log` lines. Each run is one undo step. |
-| `figma_export_png` | Renders a node to PNG and returns the image.                                                                                                                                                                                                      |
+| Tool               | What it does                                                                                                                                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `figma_status`     | Lists connected files and the session id of each.                                                                                                                                                                |
+| `figma_run_script` | Runs JavaScript in a connected file: the body of an async function with `figma` and `console` in scope. The returned value comes back as JSON (nodes become `{ id, name, type }`), with the `console.log` lines. |
+| `figma_export_png` | Renders a node to PNG and returns the image.                                                                                                                                                                     |
+
+One command runs at a time in each file; a second one fails as busy until the first finishes, even when its caller stopped waiting. The edits a run makes before it returns or throws form one undo step, and an error does not roll them back.
 
 Scripts run with dynamic page loading, so use `figma.getNodeByIdAsync`, `figma.setCurrentPageAsync` and `page.loadAsync()` before reading another page, and `figma.loadFontAsync` before editing text.
 
 ## Setup
 
-Requires Node 20 or later, pnpm and the Figma desktop app (development plugins cannot be imported in the browser).
+Requires macOS or Linux (the token file relies on POSIX permissions), Node 20 or later, pnpm and the Figma desktop app (development plugins cannot be imported in the browser).
 
 ```sh
 pnpm install
@@ -43,8 +45,9 @@ pnpm build
 ## Security
 
 - The server listens on 127.0.0.1 only.
-- Every connection must send the token in its first message, or it is closed. Connections from web page origins are refused before that; the token is what actually authenticates, because a sandboxed iframe on any web page can also present the `null` origin the plugin uses.
-- `figma_run_script` runs arbitrary code with full access to the open file. Anything that can talk to your agent can change or delete the file's content; Figma's version history is the undo of last resort.
+- Both ends of every connection prove they know the token with an HMAC challenge-response; the token itself never crosses the socket. The plugin and other sessions relay nothing until the server on the port has proved itself, so a different program that takes the port first learns nothing and cannot send the plugin commands. Connections from web page origins are refused before the handshake.
+- The token file and its folder must belong to you and be private (modes 0600 and 0700); the server refuses to start otherwise, because a token other accounts could read may already be exposed. Delete `~/.figma-mcp-bridge` to get a new token, and paste it into the plugin again.
+- `figma_run_script` runs arbitrary code with full access to the open file and to the plugin's own storage, which holds the token. Anything that can talk to your agent can change or delete the file's content, and choosing a session selects a file but does not limit what a script can do. Figma's version history is the undo of last resort.
 - Layer names and text in a file are input to your agent. Treat files from others as untrusted.
 
 ## Limits that remain
@@ -53,6 +56,7 @@ These come from Figma, not from the bridge:
 
 - The plugin must be running in each file, in the desktop app.
 - A long synchronous script blocks the Figma editor until it finishes. The server stops waiting after the timeout you pass, but Figma cannot interrupt the script.
+- A single message is capped at 100 MiB (the `ws` library's default), so a very large export fails with an error; export at a smaller scale.
 - Plan limits still apply through the Plugin API, for example the Starter plan's 3 pages per file and single variable mode per collection.
 
 ## Development
@@ -63,7 +67,7 @@ pnpm test
 pnpm format:check
 ```
 
-The port 38547 appears in `src/protocol.ts`, `plugin/manifest.json` and `plugin/ui.html`; a test checks they agree.
+The port 38547 and the message cap appear in `src/protocol.ts`, `plugin/manifest.json` and `plugin/ui.html`; a test checks they agree. The plugin sandbox has no crypto API, so `plugin/src/hmac.ts` implements HMAC-SHA256, and a test checks it against `node:crypto`.
 
 ## License
 

@@ -1,11 +1,10 @@
 // Runs in Figma's plugin sandbox. It has the Plugin API but no network; the UI iframe (ui.html) holds the socket to
-// the bridge server and relays each request here.
+// the bridge server and relays each message here. The token stays in the sandbox: the UI asks it for handshake
+// proofs instead (src/handshake.ts describes the handshake).
 
-interface IRequest {
-  type: 'request'
-  id: string
-  command: { kind: 'run'; code: string } | { kind: 'export'; nodeId: string; scale: number }
-}
+import { hmacSha256Hex } from './hmac'
+
+type Command = { kind: 'run'; code: string } | { kind: 'export'; nodeId: string; scale: number }
 
 type Result =
   | { ok: true; value: unknown; logs: string[] }
@@ -14,48 +13,92 @@ type Result =
 type AsyncFunctionConstructor = new (...parameters: string[]) => (...args: unknown[]) => Promise<unknown>
 
 const TOKEN_KEY = 'bridgeToken'
+const HEX_SECRET = /^[0-9a-f]{64}$/
 
 // The plugin window only shows the connection status and the token field; this is the size that fits them.
 const UI_SIZE = { width: 300, height: 136 }
 
 const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor as AsyncFunctionConstructor
 
-const isSceneNode = (value: object): value is BaseNode => 'id' in value && 'type' in value && 'removed' in value
+// Whether a command is running. One command runs at a time, so each run's edits form their own undo step.
+let isBusy = false
 
-// Nodes are live proxies that cannot cross postMessage, so they become references; typed arrays become base64.
-// A value reached a second time (a cycle or a shared object) is written once and then marked.
-const toJson = (value: unknown): unknown => {
-  const seen = new WeakSet<object>()
-  const json = JSON.stringify(value, (_key, item: unknown) => {
-    if (typeof item === 'bigint') {
-      return item.toString()
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
+
+const isNode = (value: Record<string, unknown>): boolean =>
+  typeof value.id === 'string' && typeof value.type === 'string' && typeof value.removed === 'boolean'
+
+// Nodes are live proxies that cannot cross postMessage, so they become references. Values follow JSON's rules
+// otherwise, except that a Uint8Array becomes base64, a bigint a decimal string, and a reference back to an object
+// that contains it "[circular]". An object reached twice without a cycle is written both times.
+const toJson = (value: unknown, ancestors: Set<object> = new Set()): unknown => {
+  if (typeof value === 'bigint') {
+    return value.toString()
+  }
+
+  if (value instanceof Uint8Array) {
+    return figma.base64Encode(value)
+  }
+
+  if (typeof value === 'function' || typeof value === 'symbol' || value === undefined) {
+    return undefined
+  }
+
+  if (!isRecord(value)) {
+    return typeof value === 'number' && !Number.isFinite(value) ? null : value
+  }
+
+  if (isNode(value)) {
+    return { id: value.id, name: typeof value.name === 'string' ? value.name : '', type: value.type }
+  }
+
+  if (ancestors.has(value)) {
+    return '[circular]'
+  }
+
+  if (typeof value.toJSON === 'function') {
+    return toJson((value.toJSON as () => unknown)(), ancestors)
+  }
+
+  ancestors.add(value)
+
+  try {
+    if (Array.isArray(value)) {
+      return value.map((item) => {
+        const converted = toJson(item, ancestors)
+
+        return converted === undefined ? null : converted
+      })
     }
 
-    if (item instanceof Uint8Array) {
-      return figma.base64Encode(item)
+    const result: Record<string, unknown> = {}
+
+    for (const key of Object.keys(value)) {
+      const converted = toJson(value[key], ancestors)
+
+      if (converted !== undefined) {
+        result[key] = converted
+      }
     }
 
-    if (typeof item !== 'object' || item === null) {
-      return item
-    }
-
-    if (isSceneNode(item)) {
-      return { id: item.id, name: 'name' in item ? item.name : '', type: item.type }
-    }
-
-    if (seen.has(item)) {
-      return '[already serialized]'
-    }
-
-    seen.add(item)
-    return item
-  })
-
-  return json === undefined ? null : JSON.parse(json)
+    return result
+  } finally {
+    ancestors.delete(value)
+  }
 }
 
-const describeError = (error: unknown): { message: string; stack?: string } =>
-  error instanceof Error ? { message: error.message, stack: error.stack } : { message: String(error) }
+// A script can throw anything, including values that cannot be turned into text.
+const describeError = (error: unknown): { message: string; stack?: string } => {
+  try {
+    if (error instanceof Error) {
+      return { message: String(error.message), stack: typeof error.stack === 'string' ? error.stack : undefined }
+    }
+
+    return { message: String(error) }
+  } catch {
+    return { message: 'The script threw a value that cannot be converted to text' }
+  }
+}
 
 // A PNG starts with an 8-byte signature and the IHDR chunk, whose width and height are big-endian 32-bit integers
 // at byte offsets 16 and 20.
@@ -71,18 +114,26 @@ const run = async (code: string): Promise<Result> => {
     logs.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(toJson(arg)))).join(' '))
   }
   const capture = { log: write, info: write, warn: write, error: write }
+  let result: Result
 
   try {
     const script = new AsyncFunction('figma', 'console', code)
-    const value = await script(figma, capture)
-    figma.commitUndo()
-
-    return { ok: true, value: toJson(value), logs }
+    result = { ok: true, value: toJson(await script(figma, capture)), logs }
   } catch (error) {
-    figma.commitUndo()
-
-    return { ok: false, error: describeError(error), logs }
+    result = { ok: false, error: describeError(error), logs }
   }
+
+  // Close the run's undo step once, whether it succeeded or not; a failure here is reported only when the script
+  // itself succeeded, so it never hides the script's own error.
+  try {
+    figma.commitUndo()
+  } catch (error) {
+    if (result.ok) {
+      result = { ok: false, error: describeError(error), logs }
+    }
+  }
+
+  return result
 }
 
 const exportPng = async (nodeId: string, scale: number): Promise<Result> => {
@@ -101,30 +152,127 @@ const exportPng = async (nodeId: string, scale: number): Promise<Result> => {
   }
 }
 
-const isRequest = (message: unknown): message is IRequest =>
-  typeof message === 'object' && message !== null && 'type' in message && message.type === 'request'
+const parseCommand = (value: unknown): Command | null => {
+  if (!isRecord(value)) {
+    return null
+  }
+
+  if (value.kind === 'run' && typeof value.code === 'string') {
+    return { kind: 'run', code: value.code }
+  }
+
+  if (value.kind === 'export' && typeof value.nodeId === 'string' && typeof value.scale === 'number') {
+    return { kind: 'export', nodeId: value.nodeId, scale: value.scale }
+  }
+
+  return null
+}
+
+const execute = async (command: Command): Promise<Result> => {
+  if (isBusy) {
+    return {
+      ok: false,
+      error: { message: 'Another command is still running in this file; try again when it has finished' },
+      logs: [],
+    }
+  }
+
+  isBusy = true
+
+  try {
+    return command.kind === 'run' ? await run(command.code) : await exportPng(command.nodeId, command.scale)
+  } finally {
+    isBusy = false
+  }
+}
+
+const readToken = async (): Promise<string | null> => {
+  const token: unknown = await figma.clientStorage.getAsync(TOKEN_KEY)
+
+  return typeof token === 'string' && HEX_SECRET.test(token) ? token : null
+}
+
+const prove = async (hubNonce: string, clientNonce: string): Promise<void> => {
+  const token = await readToken()
+
+  if (token === null) {
+    figma.ui.postMessage({ type: 'proof', clientNonce, proof: null, hubProof: null })
+    return
+  }
+
+  figma.ui.postMessage({
+    type: 'proof',
+    clientNonce,
+    proof: hmacSha256Hex(token, `plugin\n${hubNonce}\n${clientNonce}`),
+    hubProof: hmacSha256Hex(token, `hub\n${hubNonce}\n${clientNonce}`),
+  })
+}
+
+const saveToken = async (token: string): Promise<void> => {
+  if (!HEX_SECRET.test(token)) {
+    figma.ui.postMessage({ type: 'tokenInvalid' })
+    return
+  }
+
+  await figma.clientStorage.setAsync(TOKEN_KEY, token)
+  figma.ui.postMessage({ type: 'tokenSaved' })
+}
+
+const handle = async (message: Record<string, unknown>): Promise<void> => {
+  if (message.type === 'saveToken' && typeof message.token === 'string') {
+    await saveToken(message.token)
+    return
+  }
+
+  if (
+    message.type === 'prove' &&
+    typeof message.hubNonce === 'string' &&
+    HEX_SECRET.test(message.hubNonce) &&
+    typeof message.clientNonce === 'string' &&
+    HEX_SECRET.test(message.clientNonce)
+  ) {
+    await prove(message.hubNonce, message.clientNonce)
+    return
+  }
+
+  if (message.type !== 'request' || typeof message.id !== 'string') {
+    return
+  }
+
+  const command = parseCommand(message.command)
+  const result: Result =
+    command === null
+      ? { ok: false, error: { message: 'The plugin received a malformed command' }, logs: [] }
+      : await execute(command)
+
+  figma.ui.postMessage({ type: 'response', id: message.id, result })
+}
 
 figma.showUI(__html__, { ...UI_SIZE, themeColors: true })
 
 figma.ui.onmessage = async (message: unknown) => {
-  if (typeof message === 'object' && message !== null && 'type' in message && message.type === 'saveToken') {
-    await figma.clientStorage.setAsync(TOKEN_KEY, 'token' in message ? message.token : null)
+  if (!isRecord(message)) {
     return
   }
 
-  if (!isRequest(message)) {
-    return
+  try {
+    await handle(message)
+  } catch (error) {
+    // Anything the handlers did not turn into a result still gets an answer, so the caller does not wait for nothing.
+    if (message.type === 'request' && typeof message.id === 'string') {
+      figma.ui.postMessage({
+        type: 'response',
+        id: message.id,
+        result: { ok: false, error: describeError(error), logs: [] },
+      })
+    }
   }
-
-  const { command } = message
-  const result = command.kind === 'run' ? await run(command.code) : await exportPng(command.nodeId, command.scale)
-  figma.ui.postMessage({ type: 'response', id: message.id, result })
 }
 
-void figma.clientStorage.getAsync(TOKEN_KEY).then((token: unknown) => {
+void readToken().then((token) => {
   figma.ui.postMessage({
     type: 'init',
-    token: typeof token === 'string' ? token : null,
+    hasToken: token !== null,
     file: { key: figma.fileKey ?? null, name: figma.root.name },
   })
 })

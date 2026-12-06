@@ -1,0 +1,81 @@
+import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+import { afterEach, describe, expect, it } from 'vitest'
+
+import { loadToken } from '../src/token.js'
+
+const directories: string[] = []
+
+afterEach(async () => {
+  for (const directory of directories.splice(0)) {
+    await rm(directory, { recursive: true, force: true })
+  }
+})
+
+// A private parent folder, with the token directory inside it not yet created.
+const tokenDirectory = async (): Promise<string> => {
+  const parent = await mkdtemp(join(tmpdir(), 'figma-bridge-token-'))
+  directories.push(parent)
+
+  return join(parent, 'bridge')
+}
+
+describe('loadToken', () => {
+  it('creates one private token and returns it on every later start', async () => {
+    const directory = await tokenDirectory()
+
+    const created = await loadToken(directory)
+    const loaded = await loadToken(directory)
+
+    expect(created).toMatch(/^[0-9a-f]{64}$/)
+    expect(loaded).toBe(created)
+    expect((await stat(join(directory, 'token'))).mode & 0o777).toBe(0o600)
+    expect((await stat(directory)).mode & 0o777).toBe(0o700)
+  })
+
+  it('gives every session the same token when they start at once', async () => {
+    const directory = await tokenDirectory()
+
+    const tokens = await Promise.all(Array.from({ length: 20 }, () => loadToken(directory)))
+
+    expect(new Set(tokens).size).toBe(1)
+    expect((await readFile(join(directory, 'token'), 'utf8')).trim()).toBe(tokens[0])
+  })
+
+  it('refuses a token file other accounts can read', async () => {
+    const directory = await tokenDirectory()
+    await loadToken(directory)
+    await chmod(join(directory, 'token'), 0o644)
+
+    await expect(loadToken(directory)).rejects.toThrow('readable by other accounts')
+  })
+
+  it('refuses a token directory other accounts can enter', async () => {
+    const directory = await tokenDirectory()
+    await loadToken(directory)
+    await chmod(directory, 0o755)
+
+    await expect(loadToken(directory)).rejects.toThrow('readable by other accounts')
+  })
+
+  it('refuses a symbolic link in place of the token file', async () => {
+    const directory = await tokenDirectory()
+    await loadToken(directory)
+    const target = join(directory, 'elsewhere')
+    await writeFile(target, `${'a'.repeat(64)}\n`, { mode: 0o600 })
+    await rm(join(directory, 'token'))
+    await symlink(target, join(directory, 'token'))
+
+    await expect(loadToken(directory)).rejects.toThrow('symbolic link')
+  })
+
+  it('refuses a token file that does not hold a generated token', async () => {
+    const directory = await tokenDirectory()
+    await loadToken(directory)
+    await writeFile(join(directory, 'token'), 'hunter2\n')
+
+    await expect(loadToken(directory)).rejects.toThrow('does not hold a token')
+  })
+})

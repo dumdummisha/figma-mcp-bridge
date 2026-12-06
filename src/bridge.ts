@@ -4,21 +4,26 @@ import { type IncomingMessage } from 'node:http'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import { type z } from 'zod'
 
+import { createNonce, createProof, isValidProof } from './handshake.js'
 import {
   AgentMessageSchema,
   type BridgeFile,
+  ChallengeSchema,
   type Command,
   type CommandResult,
   HelloSchema,
   HubToAgentSchema,
+  MAX_MESSAGE_BYTES,
   PluginMessageSchema,
   type SessionInfo,
+  WelcomeSchema,
 } from './protocol.js'
 import { hasCode } from './token.js'
 
-// An authenticated client sends its hello right after the socket opens; this bounds how long an unauthenticated
-// socket may hold a connection before the hub drops it.
-const HELLO_TIMEOUT_MS = 5000
+// How long a handshake or a control message (the session list) may take. Both are answered from memory over
+// loopback, which takes well under a millisecond; the deadline bounds how long an unauthenticated socket can hold
+// a connection, and how long a session waits on a listener that accepts connections but never answers.
+export const HANDSHAKE_TIMEOUT_MS = 5000
 
 // How soon an agent that lost its hub tries to take over or reconnect. Reconnecting to localhost is cheap, and a
 // second keeps a restarted session's first tool call from failing for long.
@@ -36,11 +41,16 @@ interface IPluginSession {
 
 interface IPending {
   session: string
-  agent: WebSocket | null
+  // The agent connection and its own id for the request, or null for a request made by the hub's own session.
+  agent: { socket: WebSocket; id: string } | null
   resolve: (result: CommandResult) => void
+  timer: NodeJS.Timeout
 }
 
 const failure = (message: string): CommandResult => ({ ok: false, error: { message }, logs: [] })
+
+const timedOut = (timeoutMs: number): CommandResult =>
+  failure(`Figma did not answer within ${timeoutMs / 1000} s; the command may still be running in the file`)
 
 const parse = <TSchema extends z.ZodType>(schema: TSchema, data: RawData): z.infer<TSchema> | null => {
   try {
@@ -52,9 +62,21 @@ const parse = <TSchema extends z.ZodType>(schema: TSchema, data: RawData): z.inf
   }
 }
 
+const send = (socket: WebSocket, message: object): void => {
+  if (socket.readyState === WebSocket.OPEN) {
+    socket.send(JSON.stringify(message))
+  }
+}
+
+// Every socket error is followed by a 'close' event, which is where connections are cleaned up. This listener only
+// keeps an error (a malformed frame, an oversized message) from becoming an uncaught exception that ends the process.
+const ignoreErrors = (socket: WebSocket): void => {
+  socket.on('error', () => undefined)
+}
+
 // The plugin UI runs in an iframe with an opaque origin and sends `Origin: null`; Node agents send none. Any http(s)
-// origin is a web page, which is refused here. A sandboxed iframe on a web page can also send `null`, so the token
-// is what actually authenticates; this check only keeps ordinary pages out early.
+// origin is a web page, which is refused here. A sandboxed iframe on a web page can also send `null`, so the
+// handshake is what actually authenticates; this check only keeps ordinary pages out early.
 const isAllowedOrigin = (request: IncomingMessage): boolean => {
   const origin = request.headers.origin
 
@@ -73,12 +95,16 @@ export class Hub {
       const server = new WebSocketServer({
         host: '127.0.0.1',
         port,
+        maxPayload: MAX_MESSAGE_BYTES,
         verifyClient: (info: { req: IncomingMessage }) => isAllowedOrigin(info.req),
       })
 
-      server.once('error', reject)
+      server.once('error', (error) => {
+        server.close()
+        reject(error)
+      })
       server.once('listening', () => {
-        server.off('error', reject)
+        server.removeAllListeners('error')
         this.server = server
         server.on('connection', (socket) => this.accept(socket))
 
@@ -96,11 +122,15 @@ export class Hub {
     }))
   }
 
-  request(session: string | null, command: Command): Promise<CommandResult> {
-    return new Promise((resolve) => this.forward(randomUUID(), session, command, null, resolve))
+  request(session: string | null, command: Command, timeoutMs: number): Promise<CommandResult> {
+    return new Promise((resolve) => this.forward(session, command, timeoutMs, null, resolve))
   }
 
   close(): Promise<void> {
+    for (const id of [...this.pending.keys()]) {
+      this.settle(id, failure('The bridge hub shut down before Figma answered'))
+    }
+
     return new Promise((resolve) => {
       for (const client of this.server?.clients ?? []) {
         client.terminate()
@@ -116,27 +146,34 @@ export class Hub {
   }
 
   private accept(socket: WebSocket): void {
-    const helloTimer = setTimeout(() => socket.close(CLOSE_UNAUTHORIZED, 'No hello received'), HELLO_TIMEOUT_MS)
+    ignoreErrors(socket)
+
+    const hubNonce = createNonce()
+    const timer = setTimeout(() => socket.terminate(), HANDSHAKE_TIMEOUT_MS)
+    socket.once('close', () => clearTimeout(timer))
+    send(socket, { type: 'challenge', nonce: hubNonce })
 
     socket.once('message', (data) => {
-      clearTimeout(helloTimer)
+      clearTimeout(timer)
       const hello = parse(HelloSchema, data)
 
-      if (hello === null || hello.token !== this.token) {
+      if (hello === null || !isValidProof(hello.proof, this.token, hello.role, hubNonce, hello.nonce)) {
         socket.close(CLOSE_UNAUTHORIZED, 'Unauthorized')
         return
       }
 
+      const welcome = { type: 'welcome', proof: createProof(this.token, 'hub', hubNonce, hello.nonce) }
+
       if (hello.role === 'plugin') {
-        this.acceptPlugin(socket, hello.file)
+        this.acceptPlugin(socket, hello.file, welcome)
         return
       }
 
-      this.acceptAgent(socket)
+      this.acceptAgent(socket, welcome)
     })
   }
 
-  private acceptPlugin(socket: WebSocket, file: BridgeFile): void {
+  private acceptPlugin(socket: WebSocket, file: BridgeFile, welcome: object): void {
     const session = randomUUID()
 
     // A plugin reconnecting from the same file replaces its stale session; only an authenticated socket gets here.
@@ -150,7 +187,7 @@ export class Hub {
     }
 
     this.plugins.set(session, { socket, file, connectedAt: new Date() })
-    socket.send(JSON.stringify({ type: 'welcome', session }))
+    send(socket, welcome)
     socket.on('message', (data) => {
       const message = parse(PluginMessageSchema, data)
 
@@ -159,20 +196,16 @@ export class Hub {
         return
       }
 
-      const waiting = this.pending.get(message.id)
-
-      if (waiting === undefined || waiting.session !== session) {
-        return
+      // A late answer to a request that already timed out, or an id this session was never sent, is dropped.
+      if (this.pending.get(message.id)?.session === session) {
+        this.settle(message.id, message.result)
       }
-
-      this.pending.delete(message.id)
-      waiting.resolve(message.result)
     })
     socket.on('close', () => this.dropPlugin(session, 'The Figma plugin disconnected before answering'))
   }
 
-  private acceptAgent(socket: WebSocket): void {
-    socket.send(JSON.stringify({ type: 'welcome' }))
+  private acceptAgent(socket: WebSocket, welcome: object): void {
+    send(socket, welcome)
     socket.on('message', (data) => {
       const message = parse(AgentMessageSchema, data)
 
@@ -182,17 +215,18 @@ export class Hub {
       }
 
       if (message.type === 'sessions') {
-        socket.send(JSON.stringify({ type: 'sessions', id: message.id, sessions: this.sessions() }))
+        send(socket, { type: 'sessions', id: message.id, sessions: this.sessions() })
         return
       }
 
-      this.forward(message.id, message.session, message.command, socket, (result) =>
-        socket.send(JSON.stringify({ type: 'response', id: message.id, result }))
+      this.forward(message.session, message.command, message.timeoutMs, { socket, id: message.id }, (result) =>
+        send(socket, { type: 'response', id: message.id, result })
       )
     })
     socket.on('close', () => {
-      for (const [id, waiting] of this.pending) {
-        if (waiting.agent === socket) {
+      for (const [id, waiting] of [...this.pending]) {
+        if (waiting.agent?.socket === socket) {
+          clearTimeout(waiting.timer)
           this.pending.delete(id)
         }
       }
@@ -200,12 +234,17 @@ export class Hub {
   }
 
   private forward(
-    id: string,
     requested: string | null,
     command: Command,
-    agent: WebSocket | null,
+    timeoutMs: number,
+    agent: IPending['agent'],
     resolve: (result: CommandResult) => void
   ): void {
+    if (agent !== null && this.isOutstanding(agent)) {
+      resolve(failure(`Request ${agent.id} is already waiting for an answer on this connection`))
+      return
+    }
+
     const session = this.resolveSession(requested)
 
     if (typeof session !== 'string') {
@@ -213,8 +252,38 @@ export class Hub {
       return
     }
 
-    this.pending.set(id, { session, agent, resolve })
-    this.plugins.get(session)?.socket.send(JSON.stringify({ type: 'request', id, command }))
+    // The id the plugin sees is the hub's own, so two agents that pick the same id cannot receive each other's answer.
+    const id = randomUUID()
+    const timer = setTimeout(() => this.settle(id, timedOut(timeoutMs)), timeoutMs)
+    this.pending.set(id, { session, agent, resolve, timer })
+
+    const plugin = this.plugins.get(session)
+
+    if (plugin !== undefined) {
+      send(plugin.socket, { type: 'request', id, command })
+    }
+  }
+
+  private isOutstanding(agent: NonNullable<IPending['agent']>): boolean {
+    for (const waiting of this.pending.values()) {
+      if (waiting.agent?.socket === agent.socket && waiting.agent.id === agent.id) {
+        return true
+      }
+    }
+
+    return false
+  }
+
+  private settle(id: string, result: CommandResult): void {
+    const waiting = this.pending.get(id)
+
+    if (waiting === undefined) {
+      return
+    }
+
+    this.pending.delete(id)
+    clearTimeout(waiting.timer)
+    waiting.resolve(result)
   }
 
   private resolveSession(requested: string | null): string | CommandResult {
@@ -238,64 +307,99 @@ export class Hub {
   private dropPlugin(session: string, reason: string): void {
     this.plugins.delete(session)
 
-    for (const [id, waiting] of this.pending) {
+    for (const [id, waiting] of [...this.pending]) {
       if (waiting.session === session) {
-        this.pending.delete(id)
-        waiting.resolve(failure(reason))
+        this.settle(id, failure(reason))
       }
     }
   }
 }
 
+interface IAgentPending {
+  timer: NodeJS.Timeout
+  // Called with the hub's reply, or with null when the reply will not come (timeout, lost connection).
+  deliver: (message: z.infer<typeof HubToAgentSchema> | null) => void
+}
+
 class RemoteAgent {
-  private readonly pending = new Map<string, (message: z.infer<typeof HubToAgentSchema>) => void>()
+  private readonly pending = new Map<string, IAgentPending>()
 
   private constructor(private readonly socket: WebSocket) {
     socket.on('message', (data) => {
       const message = parse(HubToAgentSchema, data)
 
-      if (message === null || message.type === 'welcome') {
-        return
+      if (message !== null) {
+        this.settle(message.id, message)
       }
-
-      const waiting = this.pending.get(message.id)
-      this.pending.delete(message.id)
-      waiting?.(message)
     })
     socket.on('close', () => {
-      for (const waiting of this.pending.values()) {
-        waiting({
-          type: 'response',
-          id: '',
-          result: failure('Lost the connection to the bridge hub before it answered'),
-        })
+      for (const id of [...this.pending.keys()]) {
+        this.settle(id, null)
       }
-
-      this.pending.clear()
     })
   }
 
-  static connect(port: number, token: string): Promise<RemoteAgent> {
+  // Connects to the process listening on the port, and accepts it as the hub only once it proves it knows the token.
+  static connect(port: number, token: string, signal: AbortSignal): Promise<RemoteAgent> {
     return new Promise((resolve, reject) => {
-      const socket = new WebSocket(`ws://127.0.0.1:${port}`)
+      const socket = new WebSocket(`ws://127.0.0.1:${port}`, { maxPayload: MAX_MESSAGE_BYTES })
+      const clientNonce = createNonce()
+      let hubNonce: string | null = null
+      let reason: string | null = null
+      ignoreErrors(socket)
 
-      socket.once('error', reject)
-      socket.once('close', (code, reason) =>
-        reject(new Error(`Hub closed the connection: ${code} ${reason.toString()}`))
-      )
-      socket.once('open', () => socket.send(JSON.stringify({ type: 'hello', role: 'agent', token })))
-      socket.once('message', (data) => {
-        const message = parse(HubToAgentSchema, data)
+      const abort = (): void => {
+        reason = 'The bridge closed while connecting to the hub'
+        socket.terminate()
+      }
+      signal.addEventListener('abort', abort, { once: true })
 
-        if (message?.type !== 'welcome') {
-          socket.close()
+      const deadline = setTimeout(() => {
+        reason = `The process listening on port ${port} did not complete the handshake in time`
+        socket.terminate()
+      }, HANDSHAKE_TIMEOUT_MS)
+      const onClose = (code: number, closeReason: Buffer): void => {
+        clearTimeout(deadline)
+        signal.removeEventListener('abort', abort)
+        reject(new Error(reason ?? `The bridge hub closed the connection: ${code} ${closeReason.toString()}`))
+      }
+      const onMessage = (data: RawData): void => {
+        if (hubNonce === null) {
+          const challenge = parse(ChallengeSchema, data)
+
+          if (challenge === null) {
+            reason = `The process listening on port ${port} is not a bridge hub`
+            socket.terminate()
+            return
+          }
+
+          hubNonce = challenge.nonce
+          send(socket, {
+            type: 'hello',
+            role: 'agent',
+            nonce: clientNonce,
+            proof: createProof(token, 'agent', hubNonce, clientNonce),
+          })
           return
         }
 
-        socket.removeAllListeners('error')
-        socket.removeAllListeners('close')
+        const welcome = parse(WelcomeSchema, data)
+
+        if (welcome === null || !isValidProof(welcome.proof, token, 'hub', hubNonce, clientNonce)) {
+          reason = `The process listening on port ${port} could not prove it knows the bridge token`
+          socket.close(CLOSE_UNAUTHORIZED, 'Unauthorized')
+          return
+        }
+
+        clearTimeout(deadline)
+        signal.removeEventListener('abort', abort)
+        socket.off('close', onClose)
+        socket.off('message', onMessage)
         resolve(new RemoteAgent(socket))
-      })
+      }
+
+      socket.on('close', onClose)
+      socket.on('message', onMessage)
     })
   }
 
@@ -303,35 +407,62 @@ class RemoteAgent {
     this.socket.on('close', listener)
   }
 
-  request(session: string | null, command: Command): Promise<CommandResult> {
-    const id = randomUUID()
-
+  request(session: string | null, command: Command, timeoutMs: number): Promise<CommandResult> {
     return new Promise((resolve) => {
-      this.pending.set(id, (message) =>
-        resolve(message.type === 'response' ? message.result : failure('Unexpected reply from the hub'))
-      )
-      this.socket.send(JSON.stringify({ type: 'request', id, session, command }))
+      const build = (id: string): object => ({ type: 'request', id, session, command, timeoutMs })
+
+      this.track(timeoutMs, build, (message) => {
+        if (message === null) {
+          resolve(failure('Lost the connection to the bridge hub, or Figma did not answer in time'))
+          return
+        }
+
+        resolve(message.type === 'response' ? message.result : failure('Unexpected reply from the bridge hub'))
+      })
     })
   }
 
   sessions(): Promise<SessionInfo[]> {
-    const id = randomUUID()
-
     return new Promise((resolve, reject) => {
-      this.pending.set(id, (message) => {
-        if (message.type !== 'sessions') {
-          reject(new Error('Lost the connection to the bridge hub before it listed the sessions'))
+      const build = (id: string): object => ({ type: 'sessions', id })
+
+      this.track(HANDSHAKE_TIMEOUT_MS, build, (message) => {
+        if (message?.type !== 'sessions') {
+          reject(new Error('The bridge hub did not list the sessions'))
           return
         }
 
         resolve(message.sessions)
       })
-      this.socket.send(JSON.stringify({ type: 'sessions', id }))
     })
   }
 
   close(): void {
     this.socket.close()
+  }
+
+  private track(timeoutMs: number, build: (id: string) => object, deliver: IAgentPending['deliver']): void {
+    if (this.socket.readyState !== WebSocket.OPEN) {
+      deliver(null)
+      return
+    }
+
+    const id = randomUUID()
+    const timer = setTimeout(() => this.settle(id, null), timeoutMs)
+    this.pending.set(id, { timer, deliver })
+    send(this.socket, build(id))
+  }
+
+  private settle(id: string, message: z.infer<typeof HubToAgentSchema> | null): void {
+    const waiting = this.pending.get(id)
+
+    if (waiting === undefined) {
+      return
+    }
+
+    this.pending.delete(id)
+    clearTimeout(waiting.timer)
+    waiting.deliver(message)
   }
 }
 
@@ -345,6 +476,8 @@ export class Bridge {
   private state: BridgeState = { role: 'connecting', lastError: null }
   private isClosed = false
   private retryTimer: NodeJS.Timeout | null = null
+  // Aborted by close(), so a handshake still in flight ends at once instead of at its deadline.
+  private readonly closing = new AbortController()
 
   constructor(
     private readonly token: string,
@@ -360,51 +493,35 @@ export class Bridge {
 
     try {
       await hub.listen(this.port)
-      this.state = { role: 'hub', hub }
-      return
     } catch (error) {
-      if (!hasCode(error, 'EADDRINUSE')) {
-        this.retry(error)
+      if (hasCode(error, 'EADDRINUSE')) {
+        await this.join()
         return
       }
+
+      this.retry(error)
+      return
     }
 
-    try {
-      const agent = await RemoteAgent.connect(this.port, this.token)
-      this.state = { role: 'agent', agent }
-      agent.onClose(() => this.retry(new Error('Lost the connection to the bridge hub')))
-    } catch (error) {
-      this.retry(error)
+    // close() ran while the port was being bound.
+    if (this.isClosed) {
+      await hub.close()
+      return
     }
+
+    this.state = { role: 'hub', hub }
   }
 
-  async request(session: string | null, command: Command, timeoutMs: number): Promise<CommandResult> {
+  request(session: string | null, command: Command, timeoutMs: number): Promise<CommandResult> {
     if (this.state.role === 'connecting') {
-      return failure(
-        `The bridge is not connected yet${this.state.lastError === null ? '' : `: ${this.state.lastError}`}`
-      )
+      const detail = this.state.lastError === null ? '' : `: ${this.state.lastError}`
+
+      return Promise.resolve(failure(`The bridge is not connected yet${detail}`))
     }
 
-    const answer =
-      this.state.role === 'hub' ? this.state.hub.request(session, command) : this.state.agent.request(session, command)
-    let timer: NodeJS.Timeout | null = null
-    const timeout = new Promise<CommandResult>((resolve) => {
-      timer = setTimeout(
-        () =>
-          resolve(
-            failure(`Figma did not answer within ${timeoutMs / 1000} s; a script may still be running in the file`)
-          ),
-        timeoutMs
-      )
-    })
-
-    try {
-      return await Promise.race([answer, timeout])
-    } finally {
-      if (timer !== null) {
-        clearTimeout(timer)
-      }
-    }
+    return this.state.role === 'hub'
+      ? this.state.hub.request(session, command, timeoutMs)
+      : this.state.agent.request(session, command, timeoutMs)
   }
 
   sessions(): Promise<SessionInfo[]> {
@@ -417,6 +534,7 @@ export class Bridge {
 
   async close(): Promise<void> {
     this.isClosed = true
+    this.closing.abort()
 
     if (this.retryTimer !== null) {
       clearTimeout(this.retryTimer)
@@ -429,6 +547,26 @@ export class Bridge {
     if (this.state.role === 'agent') {
       this.state.agent.close()
     }
+  }
+
+  private async join(): Promise<void> {
+    let agent: RemoteAgent
+
+    try {
+      agent = await RemoteAgent.connect(this.port, this.token, this.closing.signal)
+    } catch (error) {
+      this.retry(error)
+      return
+    }
+
+    // close() ran while the handshake was in flight.
+    if (this.isClosed) {
+      agent.close()
+      return
+    }
+
+    this.state = { role: 'agent', agent }
+    agent.onClose(() => this.retry(new Error('Lost the connection to the bridge hub')))
   }
 
   private retry(error: unknown): void {
