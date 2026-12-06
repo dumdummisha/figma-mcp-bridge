@@ -45,7 +45,9 @@ pnpm build
 
    The first start creates the token file `~/.figma-mcp-bridge/token` (mode 0600).
 
-   `figma_status` and `figma_export_png` are marked read-only; `figma_run_script` edits files, so clients ask before running it:
+   After updating the bridge, restart every agent session that runs it at the same time: sessions share one hub, and a hub from an older version can drop requests from a newer session.
+
+   `figma_status` and `figma_export_png` are marked read-only and `figma_run_script` destructive; your client and its permission rules decide whether it asks before running a tool:
    - **Codex** asks for approval in an interactive session. Headless `codex exec` cannot ask, so it cancels the call before it reaches the server. For trusted headless runs, allow the tool explicitly in `~/.codex/config.toml`, under `[mcp_servers.figma-bridge.tools.figma_run_script]` with `approval_mode = "approve"`, or for every tool of the server with `default_tools_approval_mode = "approve"` under `[mcp_servers.figma-bridge]`.
    - **OpenCode** turns on Code Mode for each server by default: the model reaches the tools through code execution, and per-tool permission rules (such as one for `figma-bridge_figma_run_script`) do not apply to them. Add `"codemode": false` to the server's entry when you rely on those rules.
 
@@ -83,11 +85,12 @@ From the caller:
 ```sh
 pnpm typecheck
 pnpm test
+pnpm test:smoke
 pnpm format:check
 pnpm build
 ```
 
-The tests run on the Node versions Vitest 5 supports (`^22.12.0 || ^24.0.0 || >=26.0.0`), which is narrower than the runtime requirement; CI (`.github/workflows/ci.yml`) runs them on Node 24. `test/cli.test.ts` builds `dist/cli.js` and drives it over stdio with the MCP SDK client; it needs port 38547 free and is skipped while an agent session holds it.
+The tests run on the Node versions Vitest 5 supports (`^22.12.0 || ^24.0.0 || >=26.0.0`), which is narrower than the runtime requirement; CI (`.github/workflows/ci.yml`) runs them on Node 24. `pnpm test:smoke` builds `dist/cli.js` and drives it over stdio with the MCP SDK client (`test/cli.test.ts`); it needs port 38547 free, skips on a desktop where an agent session holds it, and always runs on CI.
 
 The port 38547 appears in `src/protocol.ts`, `plugin/manifest.json` and `plugin/ui.html`; the message cap (`src/protocol.ts`) and the handshake deadline (`src/bridge.ts`) are repeated in `plugin/ui.html`; a test checks they agree. The plugin sandbox has no crypto API, so `plugin/src/hmac.ts` implements HMAC-SHA256, and a test checks it against `node:crypto`.
 
