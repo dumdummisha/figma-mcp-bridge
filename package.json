@@ -48,5 +48,8 @@
   "repository": {
     "type": "git",
     "url": "https://github.com/dumdummisha/figma-mcp-bridge.git"
+  },
+  "engines": {
+    "node": ">=20"
   }
 }
