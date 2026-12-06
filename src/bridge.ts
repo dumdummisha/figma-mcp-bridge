@@ -35,18 +35,14 @@ const CLOSE_REPLACED = 4002
 const CLOSE_BAD_MESSAGE = 4003
 
 interface IPluginSession {
+  session: string
   socket: WebSocket
   file: BridgeFile
   connectedAt: Date
 }
 
-interface ITarget {
-  session: string
-  plugin: IPluginSession
-}
-
 interface IPending {
-  session: string
+  plugin: IPluginSession
   // The agent connection and its own id for the request, or null for a request made by the hub's own session.
   agent: { socket: WebSocket; id: string } | null
   resolve: (result: CommandResult) => void
@@ -165,24 +161,24 @@ export class Hub {
   }
 
   sessions(): SessionInfo[] {
-    return Array.from(this.plugins, ([session, plugin]) => ({
+    return Array.from(this.plugins.values(), ({ session, file, connectedAt }) => ({
       session,
-      file: plugin.file,
-      connectedAt: plugin.connectedAt.toISOString(),
+      file,
+      connectedAt: connectedAt.toISOString(),
     }))
   }
 
   // A cancelled request releases its bookkeeping; the plugin stays busy until the command really ends.
   request(session: string | null, command: Command, timeoutMs: number, signal: AbortSignal): Promise<CommandResult> {
-    const target = this.resolveSession(session)
+    const plugin = this.resolveSession(session)
 
-    if ('ok' in target) {
-      return Promise.resolve(target)
+    if ('ok' in plugin) {
+      return Promise.resolve(plugin)
     }
 
     return new Promise((resolve) => {
       const cancel = (): void => this.settle(id, cancelled())
-      const id = this.dispatch(target, command, timeoutMs, null, (result) => {
+      const id = this.dispatch(plugin, command, timeoutMs, null, (result) => {
         signal.removeEventListener('abort', cancel)
         resolve(result)
       })
@@ -257,15 +253,16 @@ export class Hub {
 
     // A plugin reconnecting from the same file replaces its stale session; only an authenticated socket gets here.
     if (file.key !== null) {
-      for (const [id, plugin] of this.plugins) {
-        if (plugin.file.key === file.key) {
-          this.dropPlugin(id, 'The Figma plugin for this file reconnected before answering')
-          plugin.socket.close(CLOSE_REPLACED, 'Replaced by a newer connection from the same file')
+      for (const stale of this.plugins.values()) {
+        if (stale.file.key === file.key) {
+          this.dropPlugin(stale, 'The Figma plugin for this file reconnected before answering')
+          stale.socket.close(CLOSE_REPLACED, 'Replaced by a newer connection from the same file')
         }
       }
     }
 
-    this.plugins.set(session, { socket, file, connectedAt: new Date() })
+    const plugin = { session, socket, file, connectedAt: new Date() }
+    this.plugins.set(session, plugin)
     send(socket, { type: 'registered', session })
     socket.on('message', (data) => {
       const message = parse(ResponseSchema, data)
@@ -276,11 +273,11 @@ export class Hub {
       }
 
       // A late answer to a request that already timed out, or an id this session was never sent, is dropped.
-      if (this.pending.get(message.id)?.session === session) {
+      if (this.pending.get(message.id)?.plugin === plugin) {
         this.settle(message.id, message.result)
       }
     })
-    socket.on('close', () => this.dropPlugin(session, 'The Figma plugin disconnected before answering'))
+    socket.on('close', () => this.dropPlugin(plugin, 'The Figma plugin disconnected before answering'))
   }
 
   private acceptAgent(socket: WebSocket): void {
@@ -314,14 +311,14 @@ export class Hub {
       }
 
       const reply = (result: CommandResult): void => send(socket, { type: 'response', id: message.id, result })
-      const target = this.resolveSession(message.session)
+      const plugin = this.resolveSession(message.session)
 
-      if ('ok' in target) {
-        reply(target)
+      if ('ok' in plugin) {
+        reply(plugin)
         return
       }
 
-      this.dispatch(target, message.command, message.timeoutMs, { socket, id: message.id }, reply)
+      this.dispatch(plugin, message.command, message.timeoutMs, { socket, id: message.id }, reply)
     })
     socket.on('close', () => {
       for (const [id, waiting] of this.pending) {
@@ -333,7 +330,7 @@ export class Hub {
   }
 
   private dispatch(
-    target: ITarget,
+    plugin: IPluginSession,
     command: Command,
     timeoutMs: number,
     agent: IPending['agent'],
@@ -342,8 +339,8 @@ export class Hub {
     // The id the plugin sees is the hub's own, so two agents that pick the same id cannot receive each other's answer.
     const id = randomUUID()
     const timer = setTimeout(() => this.settle(id, timedOut(timeoutMs)), timeoutMs)
-    this.pending.set(id, { session: target.session, agent, resolve, timer })
-    send(target.plugin.socket, { type: 'request', id, command })
+    this.pending.set(id, { plugin, agent, resolve, timer })
+    send(plugin.socket, { type: 'request', id, command })
 
     return id
   }
@@ -373,16 +370,15 @@ export class Hub {
     this.release(id)?.resolve(result)
   }
 
-  private resolveSession(requested: string | null): ITarget | CommandResult {
+  private resolveSession(requested: string | null): IPluginSession | CommandResult {
     if (requested === null && this.plugins.size > 1) {
       return notSent('Several Figma files are connected: pass the session of the one to use (see figma_status)')
     }
 
-    const [only] = this.plugins
-    const session = requested ?? only?.[0]
-    const plugin = session === undefined ? undefined : this.plugins.get(session)
+    const [only] = this.plugins.values()
+    const plugin = requested === null ? only : this.plugins.get(requested)
 
-    if (session === undefined || plugin === undefined) {
+    if (plugin === undefined) {
       return notSent(
         requested === null
           ? 'No Figma file is connected: run the Figma MCP Bridge plugin in the file (Plugins › Development)'
@@ -395,14 +391,14 @@ export class Hub {
       return notSent('The Figma plugin for this file is disconnecting')
     }
 
-    return { session, plugin }
+    return plugin
   }
 
-  private dropPlugin(session: string, reason: string): void {
-    this.plugins.delete(session)
+  private dropPlugin(plugin: IPluginSession, reason: string): void {
+    this.plugins.delete(plugin.session)
 
     for (const [id, waiting] of this.pending) {
-      if (waiting.session === session) {
+      if (waiting.plugin === plugin) {
         this.settle(id, lost(reason))
       }
     }
