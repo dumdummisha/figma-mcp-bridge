@@ -86,10 +86,10 @@ describe('createServer', () => {
 
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
     expect(client.getInstructions()).toContain('figma_status')
-    expect(tools.map((tool) => [tool.name, tool.annotations?.readOnlyHint])).toEqual([
-      ['figma_status', true],
-      ['figma_run_script', false],
-      ['figma_export_png', true],
+    expect(tools.map((tool) => [tool.name, tool.annotations])).toStrictEqual([
+      ['figma_status', { readOnlyHint: true, openWorldHint: false }],
+      ['figma_run_script', { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }],
+      ['figma_export_png', { readOnlyHint: true, openWorldHint: false }],
     ])
   })
 
@@ -123,9 +123,7 @@ describe('createServer', () => {
 
     expect(requests).toEqual([{ session: 'file-1', command: { kind: 'run', code: 'return 1' }, timeoutMs: 1235 }])
     expect(result.isError).toBe(false)
-    expect(result.content).toEqual([
-      { type: 'text', text: JSON.stringify({ value: { id: '1:2' }, logs: ['hello'] }, null, 2) },
-    ])
+    expect(parseText(result)).toStrictEqual({ value: { id: '1:2' }, logs: ['hello'] })
   })
 
   it('returns a failed script as an error result with its logs', async () => {
@@ -138,7 +136,7 @@ describe('createServer', () => {
     })
 
     expect(result.isError).toBe(true)
-    expect(result.content).toEqual([{ type: 'text', text: JSON.stringify({ error, logs: ['before'] }, null, 2) }])
+    expect(parseText(result)).toStrictEqual({ error, logs: ['before'] })
   })
 
   it('aborts the bridge request when the client cancels the call', async () => {
@@ -310,7 +308,7 @@ describe('createServer', () => {
     expect(requests).toEqual([{ session: null, command: { kind: 'export', nodeId: '1:2', scale: 2 }, timeoutMs: 5000 }])
     expect(result.content).toEqual([
       { type: 'image', data: 'iVBO', mimeType: 'image/png' },
-      { type: 'text', text: '20 × 10 px' },
+      { type: 'text', text: 'Node 1:2 at scale 2: 20 × 10 px' },
     ])
   })
 })
