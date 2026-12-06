@@ -5,7 +5,7 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { type Command, type CommandResult } from '../src/protocol.js'
-import { createServer } from '../src/server.js'
+import { createServer, SERVE_OPTIONS } from '../src/server.js'
 
 interface IRecordedRequest {
   session: string | null
@@ -36,31 +36,32 @@ const fakeBridge = (result: CommandResult) => {
   return { bridge, requests }
 }
 
-// serveStdio over an in-memory pair runs the same era negotiation as over stdin and stdout.
-const connect = async (bridge: ReturnType<typeof fakeBridge>['bridge'], mode: 'auto' | 'legacy'): Promise<Client> => {
+// serveStdio over an in-memory pair runs the same era negotiation as over stdin and stdout. Clients probe with
+// server/discover first ('auto'); a 'legacy' client sends only the 2025 initialize handshake.
+const connect = async (
+  bridge: ReturnType<typeof fakeBridge>['bridge'],
+  mode: 'auto' | 'legacy' = 'auto'
+): Promise<Client> => {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-  const handle = serveStdio(() => createServer(bridge), { transport: serverTransport })
+  const handle = serveStdio(() => createServer(bridge), { ...SERVE_OPTIONS, transport: serverTransport })
   const client = new Client({ name: 'test', version: '1.0.0' }, { versionNegotiation: { mode } })
 
-  await client.connect(clientTransport)
   cleanups.push(async () => {
     await client.close()
     await handle.close()
   })
+  await client.connect(clientTransport)
 
   return client
 }
 
 describe('createServer', () => {
-  it.each([
-    { mode: 'auto' as const, version: '2026-07-28' },
-    { mode: 'legacy' as const, version: '2025-11-25' },
-  ])('serves a $mode client on protocol $version with instructions and annotated tools', async ({ mode, version }) => {
-    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge, mode)
+  it('serves protocol 2026-07-28 with instructions and annotated tools', async () => {
+    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
 
     const { tools } = await client.listTools()
 
-    expect(client.getNegotiatedProtocolVersion()).toBe(version)
+    expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
     expect(client.getInstructions()).toContain('figma_status')
     expect(tools.map((tool) => [tool.name, tool.annotations?.readOnlyHint])).toEqual([
       ['figma_status', true],
@@ -69,14 +70,18 @@ describe('createServer', () => {
     ])
   })
 
+  it('refuses a client that speaks only the 2025 handshake', async () => {
+    await expect(connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge, 'legacy')).rejects.toThrow()
+  })
+
   it('keeps the instructions within the 512 characters Codex reads', async () => {
-    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge, 'auto')
+    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
 
     expect(client.getInstructions()?.length).toBeLessThanOrEqual(512)
   })
 
   it('reports the package version', async () => {
-    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge, 'auto')
+    const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
       version: string
     }
@@ -86,7 +91,7 @@ describe('createServer', () => {
 
   it('runs a script with the timeout in whole milliseconds and returns its value and logs', async () => {
     const { bridge, requests } = fakeBridge({ ok: true, value: { id: '1:2' }, logs: ['hello'] })
-    const client = await connect(bridge, 'auto')
+    const client = await connect(bridge)
 
     const result = await client.callTool({
       name: 'figma_run_script',
@@ -102,7 +107,7 @@ describe('createServer', () => {
 
   it('returns a failed script as an error result with its logs', async () => {
     const error = { message: 'boom' }
-    const client = await connect(fakeBridge({ ok: false, error, logs: ['before'] }).bridge, 'auto')
+    const client = await connect(fakeBridge({ ok: false, error, logs: ['before'] }).bridge)
 
     const result = await client.callTool({
       name: 'figma_run_script',
@@ -115,7 +120,7 @@ describe('createServer', () => {
 
   it('returns an export as an image with its size', async () => {
     const { bridge, requests } = fakeBridge({ ok: true, value: { base64: 'iVBO', width: 20, height: 10 }, logs: [] })
-    const client = await connect(bridge, 'auto')
+    const client = await connect(bridge)
 
     const result = await client.callTool({
       name: 'figma_export_png',

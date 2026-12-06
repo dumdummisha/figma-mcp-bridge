@@ -3,13 +3,13 @@ import { serveStdio } from '@modelcontextprotocol/server/stdio'
 
 import { Bridge } from './bridge.js'
 import { BRIDGE_PORT } from './protocol.js'
-import { createServer } from './server.js'
+import { createServer, SERVE_OPTIONS } from './server.js'
 import { loadToken, TOKEN_DIRECTORY } from './token.js'
 
 const main = async (): Promise<void> => {
   const bridge = new Bridge(await loadToken(TOKEN_DIRECTORY), BRIDGE_PORT)
   // The MCP connection comes up at once; until the bridge has joined or become the hub, the tools say it is connecting.
-  const handle = serveStdio(() => createServer(bridge))
+  const handle = serveStdio(() => createServer(bridge), SERVE_OPTIONS)
   void bridge.start()
 
   let isShuttingDown = false

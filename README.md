@@ -26,6 +26,8 @@ Scripts run with dynamic page loading, so use `figma.getNodeByIdAsync`, `figma.s
 
 Requires macOS or Linux (the token file relies on POSIX permissions), Node 20 or later, pnpm and the Figma desktop app (development plugins cannot be imported in the browser).
 
+The server speaks only MCP protocol revision 2026-07-28 and refuses clients that offer only the 2025 `initialize` handshake. Claude Code 2.1.274 and later and OpenCode 2.4.0 and later negotiate 2026-07-28 by default.
+
 ```sh
 pnpm install
 pnpm build
