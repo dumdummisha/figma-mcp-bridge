@@ -1,16 +1,18 @@
 import { execFile } from 'node:child_process'
-import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
+import { chmod, mkdtemp, open, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { promisify } from 'node:util'
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { loadToken } from '../src/token.js'
 
 const directories: string[] = []
 
 afterEach(async () => {
+  vi.restoreAllMocks()
+
   for (const directory of directories.splice(0)) {
     await rm(directory, { recursive: true, force: true })
   }
@@ -44,6 +46,22 @@ describe('loadToken', () => {
 
     expect(new Set(tokens).size).toBe(1)
     expect((await readFile(join(directory, 'token'), 'utf8')).trim()).toBe(tokens[0])
+  })
+
+  it('removes its temporary file when writing the token fails', async () => {
+    // Arrange - every file handle's writeFile fails once, as on a full disk
+    const directory = await tokenDirectory()
+    const probe = await open(join(dirname(directory), 'probe'), 'w')
+    const fileHandle = Object.getPrototypeOf(probe) as { writeFile: () => Promise<void> }
+    await probe.close()
+    vi.spyOn(fileHandle, 'writeFile').mockRejectedValueOnce(Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }))
+
+    // Act
+    const loading = loadToken(directory)
+
+    // Assert
+    await expect(loading).rejects.toThrow('ENOSPC')
+    expect(await readdir(directory)).toStrictEqual([])
   })
 
   it('refuses a token file other accounts can read', async () => {

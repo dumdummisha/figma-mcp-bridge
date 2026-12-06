@@ -1,7 +1,7 @@
 import { execFile } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { constants } from 'node:fs'
-import { link, lstat, mkdir, open, unlink, writeFile } from 'node:fs/promises'
+import { link, lstat, mkdir, open, unlink } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
@@ -39,9 +39,11 @@ export const loadToken = async (directory: string): Promise<string> => {
   // once the loser reads the winner's file.
   const token = randomBytes(TOKEN_BYTES).toString('hex')
   const temporary = join(directory, `token.${randomBytes(8).toString('hex')}.tmp`)
-  await writeFile(temporary, `${token}\n`, { mode: 0o600, flag: 'wx' })
+  const file = await open(temporary, 'wx', 0o600)
 
+  // The exclusive open made the temporary file this session's own, so it is removed however publishing ends.
   try {
+    await file.writeFile(`${token}\n`).finally(() => file.close())
     await link(temporary, path)
   } catch (error) {
     if (!hasCode(error, 'EEXIST')) {
