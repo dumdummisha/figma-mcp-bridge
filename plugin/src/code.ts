@@ -3,6 +3,7 @@
 // proofs instead (src/handshake.ts describes the handshake).
 
 import { hmacSha256Hex } from './hmac'
+import { isRecord, serialize } from './serialize'
 
 type Command = { kind: 'run'; code: string } | { kind: 'export'; nodeId: string; scale: number }
 
@@ -22,83 +23,6 @@ const AsyncFunction = Object.getPrototypeOf(async () => undefined).constructor a
 
 // Whether a command is running. One command runs at a time, so each run's edits form their own undo step.
 let isBusy = false
-
-const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null
-
-const isNode = (value: Record<string, unknown>): boolean =>
-  typeof value.id === 'string' && typeof value.type === 'string' && typeof value.removed === 'boolean'
-
-// Nodes are live proxies that cannot cross postMessage, so they become references. Values follow JSON.stringify's
-// rules otherwise (toJSON is called once per value, with its key), except that a Uint8Array becomes base64, a bigint a
-// decimal string, and a reference back to an object that contains it "[circular]". An object reached twice without a
-// cycle is written both times. undefined, a function or a symbol becomes undefined, which the caller omits.
-const toJson = (value: unknown, key: string, ancestors: Set<object>): unknown => {
-  // Read toJSON once, as JSON.stringify does, so a getter cannot hand back a different value on a second read.
-  const toJSON: unknown = isRecord(value) ? value.toJSON : undefined
-  const item = typeof toJSON === 'function' ? (toJSON as (key: string) => unknown).call(value, key) : value
-
-  if (typeof item === 'bigint') {
-    return item.toString()
-  }
-
-  if (item instanceof Uint8Array) {
-    return figma.base64Encode(item)
-  }
-
-  if (typeof item === 'function' || typeof item === 'symbol' || item === undefined) {
-    return undefined
-  }
-
-  if (!isRecord(item)) {
-    return typeof item === 'number' && !Number.isFinite(item) ? null : item
-  }
-
-  if (isNode(item)) {
-    return { id: item.id, name: typeof item.name === 'string' ? item.name : '', type: item.type }
-  }
-
-  if (ancestors.has(item)) {
-    return '[circular]'
-  }
-
-  ancestors.add(item)
-
-  try {
-    // Walk an array by index, as JSON does; its own properties (even one named "map") are not elements.
-    if (Array.isArray(item)) {
-      const elements: unknown[] = []
-
-      for (let index = 0; index < item.length; index++) {
-        elements.push(toJson(item[index], String(index), ancestors) ?? null)
-      }
-
-      return elements
-    }
-
-    const result: Record<string, unknown> = {}
-
-    for (const property of Object.keys(item)) {
-      const converted = toJson(item[property], property, ancestors)
-
-      // defineProperty keeps an own "__proto__" key as data instead of setting the prototype.
-      if (converted !== undefined) {
-        Object.defineProperty(result, property, {
-          value: converted,
-          enumerable: true,
-          writable: true,
-          configurable: true,
-        })
-      }
-    }
-
-    return result
-  } finally {
-    ancestors.delete(item)
-  }
-}
-
-// The value a run or a log line returns: JSON's top level has no undefined, so a script without a return gives null.
-const serialize = (value: unknown): unknown => toJson(value, '', new Set()) ?? null
 
 // A script can throw anything, including values that cannot be turned into text.
 const describeError = (error: unknown): { message: string; stack?: string } => {
