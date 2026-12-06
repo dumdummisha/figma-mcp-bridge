@@ -90,8 +90,8 @@ export const createServer = (bridge: Pick<Bridge, 'status' | 'request'>): McpSer
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
-    async () => {
-      const status = await bridge.status()
+    async (_arguments, ctx) => {
+      const status = await bridge.status(ctx.mcpReq.signal)
 
       // A token the bridge cannot use stops it for good; every tool reports it, this one included.
       if (status.role === 'unavailable') {

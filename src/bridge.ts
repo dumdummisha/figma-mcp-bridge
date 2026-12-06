@@ -407,21 +407,29 @@ export class Hub {
 
 type HubMessage = z.infer<typeof HubToAgentSchema>
 
+// Why a wait for the hub ended without its reply.
+type Unanswered = 'unsent' | 'closed' | 'expired' | 'cancelled'
+
 class RemoteAgent {
-  // Each is called with the hub's reply, or with null when the reply will not come.
-  private readonly pending = new Map<string, (message: HubMessage | null) => void>()
+  // Each settles one wait, with the hub's reply or with why none came.
+  private readonly pending = new Map<string, (outcome: HubMessage | Unanswered) => void>()
 
   private constructor(private readonly socket: WebSocket) {
     socket.on('message', (data) => {
       const message = parse(HubToAgentSchema, data)
 
-      if (message !== null) {
-        this.settle(message.id, message)
+      // A peer that sends something other than a reply is not a working hub; closing settles every wait.
+      if (message === null) {
+        socket.close(CLOSE_BAD_MESSAGE, 'Malformed message')
+        return
       }
+
+      // A reply to a wait that already expired or was cancelled is dropped.
+      this.pending.get(message.id)?.(message)
     })
     socket.on('close', () => {
-      for (const id of this.pending.keys()) {
-        this.settle(id, null)
+      for (const settle of this.pending.values()) {
+        settle('closed')
       }
     })
   }
@@ -500,68 +508,71 @@ class RemoteAgent {
     this.socket.on('close', listener)
   }
 
-  // The hub owns the deadline, so the caller gets its timeout message, which names the wait; the agent only notices a
-  // lost connection. A cancelled request is released here and at the hub.
-  request(session: string | null, command: Command, timeoutMs: number, signal: AbortSignal): Promise<CommandResult> {
-    if (this.socket.readyState !== WebSocket.OPEN) {
-      return Promise.resolve(notSent('Lost the connection to the bridge hub'))
-    }
+  // The agent keeps the caller's deadline itself, so a hub that stops answering cannot hold the caller past it. On
+  // expiry or cancellation it tells the hub to release its side; the plugin still finishes the command.
+  async request(
+    session: string | null,
+    command: Command,
+    timeoutMs: number,
+    signal: AbortSignal
+  ): Promise<CommandResult> {
+    const id = randomUUID()
+    const outcome = await this.ask({ type: 'request', id, session, command, timeoutMs }, timeoutMs, signal)
 
-    return new Promise((resolve) => {
-      const id = randomUUID()
-      const cancel = (): void => {
-        this.pending.delete(id)
+    switch (outcome) {
+      case 'unsent':
+        return notSent('Lost the connection to the bridge hub')
+      case 'closed':
+        return lost('Lost the connection to the bridge hub before Figma answered')
+      case 'expired':
         send(this.socket, { type: 'cancel', id })
-        resolve(cancelled())
-      }
-
-      this.pending.set(id, (message) => {
-        signal.removeEventListener('abort', cancel)
-
-        if (message === null) {
-          resolve(lost('Lost the connection to the bridge hub before Figma answered'))
-          return
-        }
-
-        resolve(message.type === 'response' ? message.result : failure('Unexpected reply from the bridge hub'))
-      })
-      signal.addEventListener('abort', cancel, { once: true })
-      send(this.socket, { type: 'request', id, session, command, timeoutMs })
-    })
+        return timedOut(timeoutMs)
+      case 'cancelled':
+        send(this.socket, { type: 'cancel', id })
+        return cancelled()
+      default:
+        return outcome.type === 'response' ? outcome.result : failure('Unexpected reply from the bridge hub')
+    }
   }
 
-  sessions(): Promise<SessionInfo[]> {
-    return new Promise((resolve, reject) => {
-      const id = randomUUID()
-      const timer = setTimeout(() => this.settle(id, null), HANDSHAKE_TIMEOUT_MS)
+  // The hub lists sessions synchronously, so a cancelled or expired listing only ends the local wait.
+  async sessions(signal: AbortSignal): Promise<SessionInfo[]> {
+    const outcome = await this.ask({ type: 'sessions', id: randomUUID() }, HANDSHAKE_TIMEOUT_MS, signal)
 
-      this.pending.set(id, (message) => {
-        clearTimeout(timer)
+    if (typeof outcome === 'string' || outcome.type !== 'sessions') {
+      throw new Error('The bridge hub did not list the sessions')
+    }
 
-        if (message?.type !== 'sessions') {
-          reject(new Error('The bridge hub did not list the sessions'))
-          return
-        }
-
-        resolve(message.sessions)
-      })
-      send(this.socket, { type: 'sessions', id })
-    })
+    return outcome.sessions
   }
 
   close(): void {
     this.socket.close()
   }
 
-  private settle(id: string, message: HubMessage | null): void {
-    const deliver = this.pending.get(id)
-
-    if (deliver === undefined) {
-      return
+  private ask(
+    message: z.infer<typeof AgentMessageSchema>,
+    timeoutMs: number,
+    signal: AbortSignal
+  ): Promise<HubMessage | Unanswered> {
+    if (this.socket.readyState !== WebSocket.OPEN) {
+      return Promise.resolve('unsent')
     }
 
-    this.pending.delete(id)
-    deliver(message)
+    return new Promise((resolve) => {
+      const settle = (outcome: HubMessage | Unanswered): void => {
+        this.pending.delete(message.id)
+        clearTimeout(timer)
+        signal.removeEventListener('abort', cancel)
+        resolve(outcome)
+      }
+      const cancel = (): void => settle('cancelled')
+      const timer = setTimeout(() => settle('expired'), timeoutMs)
+
+      this.pending.set(message.id, settle)
+      signal.addEventListener('abort', cancel, { once: true })
+      send(this.socket, message)
+    })
   }
 }
 
@@ -627,7 +638,7 @@ export class Bridge {
     await this.elect(token)
   }
 
-  status(): Promise<BridgeStatus> {
+  status(signal: AbortSignal): Promise<BridgeStatus> {
     switch (this.state.role) {
       case 'starting':
         return Promise.resolve({ role: 'starting', next: 'The bridge is loading its token; call figma_status again.' })
@@ -645,7 +656,7 @@ export class Bridge {
       case 'hub':
         return Promise.resolve(connected('hub', this.state.port, this.state.hub.sessions()))
       case 'agent':
-        return this.state.agent.sessions().then((sessions) => connected('agent', this.port, sessions))
+        return this.state.agent.sessions(signal).then((sessions) => connected('agent', this.port, sessions))
     }
   }
 

@@ -8,7 +8,7 @@ import { WebSocket } from 'ws'
 import { Bridge, HANDSHAKE_TIMEOUT_MS, Hub, isMissingIpv6 } from '../src/bridge.js'
 import { createNonce, createProof, isValidProof } from '../src/handshake.js'
 import { BRIDGE_PORT, type CommandResult, MAX_MESSAGE_BYTES, MAX_TIMEOUT_MS } from '../src/protocol.js'
-import { boundPort, listenAsImpostor, listenSilently } from './listeners.js'
+import { boundPort, listenAsImpostor, listenAsSilentHub, listenSilently } from './listeners.js'
 
 const TOKEN = createNonce()
 
@@ -45,14 +45,24 @@ const startHub = async (): Promise<{ hub: Hub; port: number }> => {
   return { hub, port }
 }
 
-// Port 0 makes the bridge the hub on a free port; the port it reports is then the one a second session joins.
-const startBridge = async (port = 0): Promise<{ bridge: Bridge; port: number }> => {
+const startBridge = async (port: number): Promise<Bridge> => {
   const bridge = new Bridge(() => Promise.resolve(TOKEN), port)
   cleanups.push(() => bridge.close())
   await bridge.start()
-  const status = await bridge.status()
 
-  return { bridge, port: 'port' in status ? status.port : port }
+  return bridge
+}
+
+// A first session takes a free port as the hub; the port it reports is the one a second session joins.
+const startHubBridge = async (): Promise<{ bridge: Bridge; port: number }> => {
+  const bridge = await startBridge(0)
+  const status = await bridge.status(UNCANCELLED)
+
+  if (status.role !== 'hub') {
+    throw new Error(`The first bridge did not become the hub: ${JSON.stringify(status)}`)
+  }
+
+  return { bridge, port: status.port }
 }
 
 const openSocket = (port: number): WebSocket => {
@@ -424,21 +434,21 @@ describe('isMissingIpv6', () => {
 
 describe('Bridge', () => {
   it('lets a second session reach the plugin through the first one, and take over when it exits', async () => {
-    const { bridge: first, port } = await startBridge()
-    const { bridge: second } = await startBridge(port)
+    const { bridge: first, port } = await startHubBridge()
+    const second = await startBridge(port)
     await connectPlugin(port, 'file-1')
 
     const throughHub = await second.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
     await first.close()
-    await expect.poll(async () => (await second.status()).role, { timeout: TIMEOUT_MS }).toBe('hub')
+    await expect.poll(async () => (await second.status(UNCANCELLED)).role, { timeout: TIMEOUT_MS }).toBe('hub')
 
     expect(throughHub).toEqual({ ok: true, value: 'done', logs: [] })
   })
 
   it("gives a session that reaches the plugin through the hub the hub's timeout message", async () => {
     // Arrange
-    const { port } = await startBridge()
-    const { bridge: agent } = await startBridge(port)
+    const { port } = await startHubBridge()
+    const agent = await startBridge(port)
     await connectPlugin(port, 'file-1', () => null)
 
     // Act
@@ -453,7 +463,7 @@ describe('Bridge', () => {
 
   it('sends nothing for a request cancelled before it is dispatched', async () => {
     // Arrange
-    const { bridge, port } = await startBridge()
+    const { bridge, port } = await startHubBridge()
     const commands: unknown[] = []
     await connectPlugin(port, 'file-1', (command) => {
       commands.push(command)
@@ -472,34 +482,78 @@ describe('Bridge', () => {
     expect(commands).toStrictEqual([])
   })
 
-  it('releases a request cancelled in a session that reaches the plugin through the hub', async () => {
-    // Arrange - the plugin receives the request and never answers
-    const { port } = await startBridge()
-    const { bridge: agent } = await startBridge(port)
-    const commands: unknown[] = []
-    await connectPlugin(port, 'file-1', (command) => {
-      commands.push(command)
-      return null
-    })
+  it("gives up on a hub that never answers at the caller's timeout, and tells it to release the request", async () => {
+    // Arrange - a hub that authenticates and then stays silent
+    const hub = await listenAsSilentHub(TOKEN)
+    cleanups.push(() => hub.close())
+    const bridge = await startBridge(hub.port)
+
+    // Act
+    const result = await bridge.request(null, { kind: 'run', code: '' }, 50, UNCANCELLED)
+
+    // Assert
+    expect(result.ok ? null : result.error.message).toBe(
+      'Figma did not answer within 0.05 s, and Figma cannot stop a command that is still running. ' +
+        'The command may have run: inspect the file before running it again.'
+    )
+    await expect.poll(() => hub.received).toHaveLength(2)
+    const [request, cancel] = hub.received as { type: string; id: string }[]
+    expect(cancel).toStrictEqual({ type: 'cancel', id: request?.id })
+  })
+
+  it('tells the hub to release a request its caller cancels', async () => {
+    // Arrange
+    const hub = await listenAsSilentHub(TOKEN)
+    cleanups.push(() => hub.close())
+    const bridge = await startBridge(hub.port)
     const cancel = new AbortController()
-    const pending = agent.request(null, { kind: 'run', code: '' }, MAX_TIMEOUT_MS, cancel.signal)
-    await expect.poll(() => commands.length).toBe(1)
+    const pending = bridge.request(null, { kind: 'run', code: '' }, MAX_TIMEOUT_MS, cancel.signal)
+    await expect.poll(() => hub.received).toHaveLength(1)
 
     // Act
     cancel.abort()
 
     // Assert
     expect(await pending).toStrictEqual(CANCELLED_AFTER_SENDING)
+    await expect.poll(() => hub.received).toHaveLength(2)
+    const [request, cancelMessage] = hub.received as { type: string; id: string }[]
+    expect(cancelMessage).toStrictEqual({ type: 'cancel', id: request?.id })
+  })
+
+  it('closes a hub connection that sends a malformed reply, ending the waits on it', async () => {
+    // Arrange
+    const hub = await listenAsSilentHub(TOKEN)
+    cleanups.push(() => hub.close())
+    const bridge = await startBridge(hub.port)
+    const pending = bridge.request(null, { kind: 'run', code: '' }, MAX_TIMEOUT_MS, UNCANCELLED)
+    await expect.poll(() => hub.received).toHaveLength(1)
+    const [agent] = hub.agents
+    const closed = new Promise((resolve) => agent?.once('close', resolve))
+
+    // Act
+    agent?.send('{"type":"response"}')
+
+    // Assert
+    expect(await closed).toBe(4003)
+    expect(await pending).toStrictEqual({
+      ok: false,
+      error: {
+        message:
+          'Lost the connection to the bridge hub before Figma answered. ' +
+          'The command may have run: inspect the file before running it again.',
+      },
+      logs: [],
+    })
   })
 
   it('does not trust a listener that cannot prove it knows the token', async () => {
     const impostor = await listenAsImpostor()
     cleanups.push(() => impostor.close())
 
-    const { bridge } = await startBridge(impostor.port)
+    const bridge = await startBridge(impostor.port)
     const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
-    expect((await bridge.status()).role).toBe('connecting')
+    expect((await bridge.status(UNCANCELLED)).role).toBe('connecting')
     expect(result.ok ? null : result.error.message).toContain('could not prove it knows the bridge token')
     expect(JSON.stringify(impostor.hellos)).not.toContain(TOKEN)
   })
@@ -510,7 +564,7 @@ describe('Bridge', () => {
       // Arrange - start() returns once the first attempt has hit the handshake deadline
       const silent = await listenSilently()
       cleanups.push(() => silent.close())
-      const { bridge } = await startBridge(silent.port)
+      const bridge = await startBridge(silent.port)
       const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
       // Act
@@ -518,7 +572,7 @@ describe('Bridge', () => {
 
       // Assert
       expect(result.ok ? null : result.error.message).toContain('did not complete the handshake')
-      await expect.poll(async () => (await bridge.status()).role, { timeout: TIMEOUT_MS }).toBe('hub')
+      await expect.poll(async () => (await bridge.status(UNCANCELLED)).role, { timeout: TIMEOUT_MS }).toBe('hub')
     },
     // The handshake deadline, plus as long again for the retry to take the port.
     HANDSHAKE_TIMEOUT_MS * 2
@@ -538,7 +592,7 @@ describe('Bridge startup', () => {
     const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
     // Assert
-    expect(await bridge.status()).toStrictEqual({
+    expect(await bridge.status(UNCANCELLED)).toStrictEqual({
       role: 'unavailable',
       error: 'The bridge could not load its token: The token file is a symbolic link.',
     })
@@ -558,7 +612,7 @@ describe('Bridge startup', () => {
     const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
     // Assert
-    expect(await bridge.status()).toStrictEqual({
+    expect(await bridge.status(UNCANCELLED)).toStrictEqual({
       role: 'starting',
       next: 'The bridge is loading its token; call figma_status again.',
     })
