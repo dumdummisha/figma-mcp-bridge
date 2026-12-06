@@ -1,7 +1,8 @@
 {
   "compilerOptions": {
     "target": "ES2017",
-    "lib": ["ES2017"],
+    // BigInt is the one later global the sandbox serializer uses; Figma scripts can return bigints.
+    "lib": ["ES2017", "ES2020.BigInt"],
     "strict": true,
     "noEmit": true,
     "skipLibCheck": true,

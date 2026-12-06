@@ -3,7 +3,7 @@
 // proofs instead (src/handshake.ts describes the handshake).
 
 import { hmacSha256Hex } from './hmac'
-import { isRecord, serialize } from './serialize'
+import { isRecord, serialize, toJsonText } from './serialize'
 
 type Command = { kind: 'run'; code: string } | { kind: 'export'; nodeId: string; scale: number }
 
@@ -48,7 +48,7 @@ const pngSize = (bytes: Uint8Array): { width: number; height: number } => {
 const run = async (code: string): Promise<Result> => {
   const logs: string[] = []
   const write = (...args: unknown[]): void => {
-    logs.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(serialize(arg)))).join(' '))
+    logs.push(args.map((arg) => (typeof arg === 'string' ? arg : (toJsonText(arg) ?? 'null'))).join(' '))
   }
   const capture = { log: write, info: write, warn: write, error: write }
   let result: Result
