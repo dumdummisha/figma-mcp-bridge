@@ -1,6 +1,8 @@
+import { execFile } from 'node:child_process'
 import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { promisify } from 'node:util'
 
 import { afterEach, describe, expect, it } from 'vitest'
 
@@ -69,6 +71,23 @@ describe('loadToken', () => {
     await symlink(target, join(directory, 'token'))
 
     await expect(loadToken(directory)).rejects.toThrow('symbolic link')
+  })
+
+  it('refuses a FIFO in place of the token file instead of blocking on it', async () => {
+    const directory = await tokenDirectory()
+    await loadToken(directory)
+    await rm(join(directory, 'token'))
+    await promisify(execFile)('/usr/bin/mkfifo', ['-m', '600', join(directory, 'token')])
+
+    await expect(loadToken(directory)).rejects.toThrow('not a regular file')
+  })
+
+  it.runIf(process.platform === 'darwin')('refuses a token file an access control list opens to others', async () => {
+    const directory = await tokenDirectory()
+    await loadToken(directory)
+    await promisify(execFile)('/bin/chmod', ['+a', 'group:everyone allow read', join(directory, 'token')])
+
+    await expect(loadToken(directory)).rejects.toThrow('access control list')
   })
 
   it('refuses a token file that does not hold a generated token', async () => {

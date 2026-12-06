@@ -18,7 +18,7 @@ Every agent session starts its own server process. The first one binds the port 
 | `figma_run_script` | Runs JavaScript in a connected file: the body of an async function with `figma` and `console` in scope. The returned value comes back as JSON (nodes become `{ id, name, type }`), with the `console.log` lines. |
 | `figma_export_png` | Renders a node to PNG and returns the image.                                                                                                                                                                     |
 
-One command runs at a time in each file; a second one fails as busy until the first finishes, even when its caller stopped waiting. The edits a run makes before it returns or throws form one undo step, and an error does not roll them back.
+Each running plugin window executes one command at a time; a second one fails as busy until the first finishes, even when its caller stopped waiting. The bridge closes an undo step when a run returns or throws, so a run's edits undo together unless the script commits undo steps itself; an error does not roll them back. None of this is a file-wide transaction.
 
 Scripts run with dynamic page loading, so use `figma.getNodeByIdAsync`, `figma.setCurrentPageAsync` and `page.loadAsync()` before reading another page, and `figma.loadFontAsync` before editing text.
 
@@ -44,9 +44,9 @@ pnpm build
 
 ## Security
 
-- The server listens on 127.0.0.1 only.
-- Both ends of every connection prove they know the token with an HMAC challenge-response; the token itself never crosses the socket. The plugin and other sessions relay nothing until the server on the port has proved itself, so a different program that takes the port first learns nothing and cannot send the plugin commands. Connections from web page origins are refused before the handshake.
-- The token file and its folder must belong to you and be private (modes 0600 and 0700); the server refuses to start otherwise, because a token other accounts could read may already be exposed. Delete `~/.figma-mcp-bridge` to get a new token, and paste it into the plugin again.
+- The server listens on the loopback addresses only.
+- Both ends of every connection prove they know the token with an HMAC challenge-response; the token itself never crosses the socket. The plugin and other sessions relay nothing, and the plugin does not even name its file, until the server on the port has proved itself, so a different program that takes the port first learns nothing and cannot send the plugin commands. The server holds the port on both loopback addresses `localhost` resolves to (127.0.0.1 and ::1), and refuses to start if another program holds either, so nothing can sit on the second address between the plugin and the server. Connections from web page origins are refused before the handshake.
+- The token file and its folder must belong to you and be private (modes 0600 and 0700); the server refuses to start otherwise, because a token other accounts could read may already be exposed. Access control lists that grant other accounts access are refused too. To get a new token, stop every agent session that runs the bridge (each keeps the token it read), delete `~/.figma-mcp-bridge`, and paste the new token into the plugin.
 - `figma_run_script` runs arbitrary code with full access to the open file and to the plugin's own storage, which holds the token. Anything that can talk to your agent can change or delete the file's content, and choosing a session selects a file but does not limit what a script can do. Figma's version history is the undo of last resort.
 - Layer names and text in a file are input to your agent. Treat files from others as untrusted.
 

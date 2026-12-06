@@ -28,64 +28,69 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 const isNode = (value: Record<string, unknown>): boolean =>
   typeof value.id === 'string' && typeof value.type === 'string' && typeof value.removed === 'boolean'
 
-// Nodes are live proxies that cannot cross postMessage, so they become references. Values follow JSON's rules
-// otherwise, except that a Uint8Array becomes base64, a bigint a decimal string, and a reference back to an object
-// that contains it "[circular]". An object reached twice without a cycle is written both times.
-const toJson = (value: unknown, ancestors: Set<object> = new Set()): unknown => {
-  if (typeof value === 'bigint') {
-    return value.toString()
+// Nodes are live proxies that cannot cross postMessage, so they become references. Values follow JSON.stringify's
+// rules otherwise (toJSON is called once per value, with its key), except that a Uint8Array becomes base64, a bigint a
+// decimal string, and a reference back to an object that contains it "[circular]". An object reached twice without a
+// cycle is written both times. undefined, a function or a symbol becomes undefined, which the caller omits.
+const toJson = (value: unknown, key: string, ancestors: Set<object>): unknown => {
+  const item =
+    isRecord(value) && typeof value.toJSON === 'function' ? (value.toJSON as (key: string) => unknown)(key) : value
+
+  if (typeof item === 'bigint') {
+    return item.toString()
   }
 
-  if (value instanceof Uint8Array) {
-    return figma.base64Encode(value)
+  if (item instanceof Uint8Array) {
+    return figma.base64Encode(item)
   }
 
-  if (typeof value === 'function' || typeof value === 'symbol' || value === undefined) {
+  if (typeof item === 'function' || typeof item === 'symbol' || item === undefined) {
     return undefined
   }
 
-  if (!isRecord(value)) {
-    return typeof value === 'number' && !Number.isFinite(value) ? null : value
+  if (!isRecord(item)) {
+    return typeof item === 'number' && !Number.isFinite(item) ? null : item
   }
 
-  if (isNode(value)) {
-    return { id: value.id, name: typeof value.name === 'string' ? value.name : '', type: value.type }
+  if (isNode(item)) {
+    return { id: item.id, name: typeof item.name === 'string' ? item.name : '', type: item.type }
   }
 
-  if (ancestors.has(value)) {
+  if (ancestors.has(item)) {
     return '[circular]'
   }
 
-  if (typeof value.toJSON === 'function') {
-    return toJson((value.toJSON as () => unknown)(), ancestors)
-  }
-
-  ancestors.add(value)
+  ancestors.add(item)
 
   try {
-    if (Array.isArray(value)) {
-      return value.map((item) => {
-        const converted = toJson(item, ancestors)
-
-        return converted === undefined ? null : converted
-      })
+    if (Array.isArray(item)) {
+      return item.map((element, index) => toJson(element, String(index), ancestors) ?? null)
     }
 
     const result: Record<string, unknown> = {}
 
-    for (const key of Object.keys(value)) {
-      const converted = toJson(value[key], ancestors)
+    for (const property of Object.keys(item)) {
+      const converted = toJson(item[property], property, ancestors)
 
+      // defineProperty keeps an own "__proto__" key as data instead of setting the prototype.
       if (converted !== undefined) {
-        result[key] = converted
+        Object.defineProperty(result, property, {
+          value: converted,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        })
       }
     }
 
     return result
   } finally {
-    ancestors.delete(value)
+    ancestors.delete(item)
   }
 }
+
+// The value a run or a log line returns: JSON's top level has no undefined, so a script without a return gives null.
+const serialize = (value: unknown): unknown => toJson(value, '', new Set()) ?? null
 
 // A script can throw anything, including values that cannot be turned into text.
 const describeError = (error: unknown): { message: string; stack?: string } => {
@@ -111,14 +116,14 @@ const pngSize = (bytes: Uint8Array): { width: number; height: number } => {
 const run = async (code: string): Promise<Result> => {
   const logs: string[] = []
   const write = (...args: unknown[]): void => {
-    logs.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(toJson(arg)))).join(' '))
+    logs.push(args.map((arg) => (typeof arg === 'string' ? arg : JSON.stringify(serialize(arg)))).join(' '))
   }
   const capture = { log: write, info: write, warn: write, error: write }
   let result: Result
 
   try {
     const script = new AsyncFunction('figma', 'console', code)
-    result = { ok: true, value: toJson(await script(figma, capture)), logs }
+    result = { ok: true, value: serialize(await script(figma, capture)), logs }
   } catch (error) {
     result = { ok: false, error: describeError(error), logs }
   }
@@ -259,7 +264,10 @@ figma.ui.onmessage = async (message: unknown) => {
     await handle(message)
   } catch (error) {
     // Anything the handlers did not turn into a result still gets an answer, so the caller does not wait for nothing.
-    if (message.type === 'request' && typeof message.id === 'string') {
+    // The other handlers fail only when Figma's plugin storage does, which the UI reports.
+    if (message.type !== 'request') {
+      figma.ui.postMessage({ type: 'storageError', message: describeError(error).message })
+    } else if (typeof message.id === 'string') {
       figma.ui.postMessage({
         type: 'response',
         id: message.id,
@@ -269,10 +277,13 @@ figma.ui.onmessage = async (message: unknown) => {
   }
 }
 
-void readToken().then((token) => {
-  figma.ui.postMessage({
-    type: 'init',
-    hasToken: token !== null,
-    file: { key: figma.fileKey ?? null, name: figma.root.name },
-  })
-})
+readToken().then(
+  (token) => {
+    figma.ui.postMessage({
+      type: 'init',
+      hasToken: token !== null,
+      file: { key: figma.fileKey ?? null, name: figma.root.name },
+    })
+  },
+  (error: unknown) => figma.ui.postMessage({ type: 'storageError', message: describeError(error).message })
+)

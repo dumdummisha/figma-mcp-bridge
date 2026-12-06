@@ -89,7 +89,11 @@ const connectPlugin = async (
   answer: (command: unknown, id: string) => CommandResult | null = () => ({ ok: true, value: 'done', logs: [] })
 ): Promise<WebSocket> => {
   const socket = openSocket(port)
-  await handshake(socket, 'plugin', { file: { key: fileKey, name: 'Design' } })
+  await handshake(socket, 'plugin')
+  await new Promise<void>((resolve) => {
+    socket.once('message', () => resolve())
+    socket.send(JSON.stringify({ type: 'register', file: { key: fileKey, name: 'Design' } }))
+  })
   socket.on('message', (data) => {
     const message = JSON.parse(data.toString()) as { id: string; command: unknown }
     const result = answer(message.command, message.id)
@@ -189,6 +193,26 @@ describe('Hub', () => {
     expect(status).toBe(401)
   })
 
+  it('accepts plugins on both loopback addresses that localhost resolves to', async () => {
+    const { hub, port } = await startHub()
+    const socket = new WebSocket(`ws://[::1]:${port}`)
+    cleanups.push(() => socket.terminate())
+
+    await handshake(socket, 'plugin')
+
+    expect(hub.sessions()).toHaveLength(0)
+  })
+
+  it('does not start when another program holds the port on the IPv6 loopback address', async () => {
+    const port = await freePort()
+    const squatter = createServer()
+    await new Promise<void>((resolve) => squatter.listen(port, '::1', resolve))
+    cleanups.push(() => new Promise<void>((done) => squatter.close(() => done())))
+    const hub = new Hub(TOKEN)
+
+    await expect(hub.listen(port)).rejects.toThrow('EADDRINUSE')
+  })
+
   it('survives a client that sends an invalid WebSocket frame', async () => {
     const { hub, port } = await startHub()
     await connectPlugin(port, 'file-1')
@@ -278,16 +302,30 @@ describe('Hub', () => {
     expect(results.map((result) => (result.ok ? result.value : null)).sort()).toEqual(['first', 'second'])
   })
 
-  it('refuses a second request with an id still waiting on the same connection', async () => {
+  it('closes an agent connection that reuses an id still waiting for an answer', async () => {
     const { port } = await startHub()
     await connectPlugin(port, 'file-1', () => null)
     const agent = await connectAgent(port)
+    const closed = closeCode(agent)
     const id = '00000000-0000-4000-8000-000000000001'
 
     void agentRequest(agent, id)
-    const duplicate = await agentRequest(agent, id)
+    void agentRequest(agent, id)
 
-    expect(duplicate.ok).toBe(false)
+    expect(await closed).toBe(4003)
+  })
+
+  it('does not register a plugin before it names its file, and refuses anything else in its place', async () => {
+    const { hub, port } = await startHub()
+    const socket = openSocket(port)
+    await handshake(socket, 'plugin')
+    const registeredBefore = hub.sessions().length
+    const closed = closeCode(socket)
+
+    socket.send(JSON.stringify({ type: 'response', id: '00000000-0000-4000-8000-000000000002', result: {} }))
+
+    expect(registeredBefore).toBe(0)
+    expect(await closed).toBe(4003)
   })
 })
 
@@ -353,7 +391,7 @@ describe('Bridge', () => {
 })
 
 describe('Plugin contract', () => {
-  it('uses the server port and message limit in the manifest and the plugin UI', () => {
+  it('uses the server address, port, message limit and handshake deadline in the manifest and the plugin UI', () => {
     const manifest = JSON.parse(readFileSync('plugin/manifest.json', 'utf8')) as {
       networkAccess: { devAllowedDomains: string[] }
     }
@@ -364,6 +402,8 @@ describe('Plugin contract', () => {
       `ws://localhost:${BRIDGE_PORT}`,
     ])
     expect(ui).toContain(`const PORT = ${BRIDGE_PORT}`)
+    expect(ui).toContain('const SERVER_URL = `ws://localhost:${PORT}`')
+    expect(ui).toContain(`const HANDSHAKE_TIMEOUT_MS = ${HANDSHAKE_TIMEOUT_MS}`)
     expect(ui).toContain(`const MAX_MESSAGE_BYTES = ${MAX_MESSAGE_BYTES / 1024 / 1024} * 1024 * 1024`)
   })
 })

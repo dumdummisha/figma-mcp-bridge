@@ -40,17 +40,14 @@ export const ResultSchema = z.discriminatedUnion('ok', [
 export const ChallengeSchema = z.object({ type: z.literal('challenge'), nonce: HexSecretSchema })
 
 export const HelloSchema = z.discriminatedUnion('role', [
-  z.object({
-    type: z.literal('hello'),
-    role: z.literal('plugin'),
-    nonce: HexSecretSchema,
-    proof: HexSecretSchema,
-    file: FileSchema,
-  }),
+  z.object({ type: z.literal('hello'), role: z.literal('plugin'), nonce: HexSecretSchema, proof: HexSecretSchema }),
   z.object({ type: z.literal('hello'), role: z.literal('agent'), nonce: HexSecretSchema, proof: HexSecretSchema }),
 ])
 
 export const WelcomeSchema = z.object({ type: z.literal('welcome'), proof: HexSecretSchema })
+
+// A plugin names its file only after the hub has proved itself, so a program that is not the hub never learns it.
+export const RegisterSchema = z.object({ type: z.literal('register'), file: FileSchema })
 
 // Messages an agent sends to the hub once it is authenticated. Ids are UUIDs, which keeps them short.
 export const AgentMessageSchema = z.discriminatedUnion('type', [

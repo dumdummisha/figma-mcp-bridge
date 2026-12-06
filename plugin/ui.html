@@ -59,10 +59,15 @@
   <button type="submit">Save</button>
 </form>
 <script>
-  // Must match BRIDGE_PORT in src/protocol.ts and devAllowedDomains in manifest.json.
+  // Must match BRIDGE_PORT in src/protocol.ts and devAllowedDomains in manifest.json. Figma accepts only "localhost"
+  // there (an IP address is rejected as not a valid URL), so the hub holds the port on both addresses localhost can
+  // resolve to, 127.0.0.1 and ::1 (src/bridge.ts).
   const PORT = 38547
+  const SERVER_URL = `ws://localhost:${PORT}`
   // Must match MAX_MESSAGE_BYTES in src/protocol.ts: the largest message the hub accepts.
   const MAX_MESSAGE_BYTES = 100 * 1024 * 1024
+  // Must match HANDSHAKE_TIMEOUT_MS in src/bridge.ts: how long a connection attempt may take to be registered.
+  const HANDSHAKE_TIMEOUT_MS = 5000
   // Retrying a refused localhost connection is cheap; a second keeps the gap short after the server restarts.
   const RECONNECT_MS = 1000
   // Close codes the hub sends (src/bridge.ts).
@@ -76,9 +81,10 @@
   const form = document.getElementById('form')
   const tokenInput = document.getElementById('token')
   let file = null
-  // The current connection: its socket, its handshake nonces, the hub proof the sandbox expects, and whether the hub
-  // has proved itself. Requests are relayed only on an authenticated connection.
+  // The current connection attempt. `phase` moves challenge -> proving -> welcome -> registering -> registered;
+  // requests are relayed only once the hub has proved itself and registered this file.
   let connection = null
+  let retryTimer = null
   // Which socket each request relayed to the sandbox came from, so its answer goes back on that socket or nowhere.
   const requestSockets = new Map()
 
@@ -86,11 +92,6 @@
     dot.dataset.state = state
     title.textContent = heading
     detail.textContent = text
-  }
-
-  const askForToken = (heading) => {
-    show('error', heading, 'Paste the token from ~/.figma-mcp-bridge/token.')
-    form.hidden = false
   }
 
   const createNonce = () =>
@@ -106,10 +107,34 @@
     }
   }
 
+  const scheduleConnect = () => {
+    clearTimeout(retryTimer)
+    retryTimer = setTimeout(connect, RECONNECT_MS)
+  }
+
+  // Ends the current attempt without the close handler's status update or retry.
+  const abandon = () => {
+    if (connection === null) {
+      return
+    }
+
+    clearTimeout(connection.deadline)
+    connection.socket.onclose = null
+    connection.socket.close()
+    connection = null
+  }
+
   const connect = () => {
-    const socket = new WebSocket(`ws://localhost:${PORT}`)
-    const current = { socket, hubNonce: null, clientNonce: null, hubProof: null, isAuthenticated: false, failure: null }
+    clearTimeout(retryTimer)
+    abandon()
+
+    const socket = new WebSocket(SERVER_URL)
+    const current = { socket, phase: 'challenge', clientNonce: null, hubProof: null, failure: null, deadline: null }
     connection = current
+    current.deadline = setTimeout(() => {
+      current.failure = `The program on port ${PORT} did not complete the handshake in time.`
+      socket.close()
+    }, HANDSHAKE_TIMEOUT_MS)
 
     socket.onmessage = (event) => {
       const message = parseJson(event.data)
@@ -118,33 +143,41 @@
         return
       }
 
-      if (message.type === 'challenge' && current.hubNonce === null && HEX_SECRET.test(message.nonce)) {
-        current.hubNonce = message.nonce
+      if (current.phase === 'challenge' && message.type === 'challenge' && HEX_SECRET.test(message.nonce)) {
+        current.phase = 'proving'
         current.clientNonce = createNonce()
-        toSandbox({ type: 'prove', hubNonce: current.hubNonce, clientNonce: current.clientNonce })
+        toSandbox({ type: 'prove', hubNonce: message.nonce, clientNonce: current.clientNonce })
         return
       }
 
-      if (message.type === 'welcome' && current.hubProof !== null && !current.isAuthenticated) {
+      if (current.phase === 'welcome' && message.type === 'welcome') {
         if (message.proof !== current.hubProof) {
           current.failure = `The program on port ${PORT} could not prove it knows the bridge token.`
           socket.close()
           return
         }
 
-        current.isAuthenticated = true
+        current.phase = 'registering'
+        socket.send(JSON.stringify({ type: 'register', file }))
+        return
+      }
+
+      if (current.phase === 'registering' && message.type === 'registered') {
+        current.phase = 'registered'
+        clearTimeout(current.deadline)
+        form.hidden = true
         show('connected', 'Connected', `${file.name}: agents can edit this file while this window is open.`)
         return
       }
 
-      if (message.type === 'request' && current.isAuthenticated && typeof message.id === 'string') {
+      if (current.phase === 'registered' && message.type === 'request' && typeof message.id === 'string') {
         requestSockets.set(message.id, socket)
         toSandbox(message)
       }
     }
 
     socket.onclose = (event) => {
-      current.isAuthenticated = false
+      clearTimeout(current.deadline)
 
       for (const [id, requestSocket] of requestSockets) {
         if (requestSocket === socket) {
@@ -156,23 +189,26 @@
         return
       }
 
-      if (event.code === CLOSE_UNAUTHORIZED) {
-        askForToken('Token rejected')
-        return
-      }
+      connection = null
 
-      if (event.code === CLOSE_REPLACED) {
+      // Only a hub that proved itself can retire this window; before that, the code could come from any program.
+      if (event.code === CLOSE_REPLACED && current.phase === 'registered') {
         show('error', 'Replaced', 'A newer bridge window for this file took over. Close this one.')
         return
       }
 
-      if (current.failure !== null) {
+      // The hub rejects a proof made with another token. Ask for the right one, and keep retrying meanwhile, since
+      // the rejection could also come from a program that is not the hub.
+      if (event.code === CLOSE_UNAUTHORIZED && current.phase === 'welcome') {
+        show('error', 'Token rejected', 'Paste the token from ~/.figma-mcp-bridge/token.')
+        form.hidden = false
+      } else if (current.failure !== null) {
         show('error', 'Untrusted server', current.failure)
       } else {
         show('waiting', 'Waiting for the MCP server', 'Start an agent session that has figma-mcp-bridge configured.')
       }
 
-      setTimeout(connect, RECONNECT_MS)
+      scheduleConnect()
     }
   }
 
@@ -181,7 +217,7 @@
     const socket = requestSockets.get(message.id)
     requestSockets.delete(message.id)
 
-    if (connection === null || socket !== connection.socket || !connection.isAuthenticated) {
+    if (connection === null || socket !== connection.socket || connection.phase !== 'registered') {
       return
     }
 
@@ -212,8 +248,15 @@
     toSandbox({ type: 'saveToken', token })
   }
 
+  const isProof = (message) =>
+    connection !== null &&
+    connection.phase === 'proving' &&
+    message.clientNonce === connection.clientNonce &&
+    ((HEX_SECRET.test(message.proof) && HEX_SECRET.test(message.hubProof)) ||
+      (message.proof === null && message.hubProof === null))
+
   // Figma delivers the sandbox's messages without the parent window as their source (measured in Figma desktop), so
-  // messages are checked by shape instead.
+  // messages are checked by shape and by the state they belong to instead.
   window.onmessage = (event) => {
     const message = typeof event.data === 'object' && event.data !== null ? event.data.pluginMessage : null
 
@@ -221,48 +264,50 @@
       return
     }
 
-    if (message.type === 'init') {
+    if (message.type === 'init' && file === null && typeof message.file === 'object' && message.file !== null) {
       file = message.file
 
-      if (message.hasToken) {
+      if (message.hasToken === true) {
         connect()
       } else {
-        askForToken('Token needed')
+        show('error', 'Token needed', 'Paste the token from ~/.figma-mcp-bridge/token.')
+        form.hidden = false
       }
 
+      return
+    }
+
+    if (message.type === 'storageError') {
+      show('error', 'Figma storage failed', `${message.message} Close and run the plugin again.`)
       return
     }
 
     if (message.type === 'tokenInvalid') {
-      askForToken('Not a bridge token')
+      show('error', 'Not a bridge token', 'Paste the token from ~/.figma-mcp-bridge/token.')
+      form.hidden = false
       return
     }
 
-    if (message.type === 'tokenSaved') {
+    if (message.type === 'tokenSaved' && file !== null) {
       form.hidden = true
-
-      if (connection !== null) {
-        connection.socket.onclose = null
-        connection.socket.close()
-      }
-
       connect()
       return
     }
 
-    if (message.type === 'proof' && connection !== null && message.clientNonce === connection.clientNonce) {
+    if (message.type === 'proof' && isProof(message)) {
       if (message.proof === null) {
-        askForToken('Token needed')
-        connection.socket.onclose = null
-        connection.socket.close()
+        abandon()
+        show('error', 'Token needed', 'Paste the token from ~/.figma-mcp-bridge/token.')
+        form.hidden = false
         return
       }
 
+      connection.phase = 'welcome'
       connection.hubProof = message.hubProof
 
       if (connection.socket.readyState === WebSocket.OPEN) {
         connection.socket.send(
-          JSON.stringify({ type: 'hello', role: 'plugin', nonce: connection.clientNonce, proof: message.proof, file })
+          JSON.stringify({ type: 'hello', role: 'plugin', nonce: connection.clientNonce, proof: message.proof })
         )
       }
 

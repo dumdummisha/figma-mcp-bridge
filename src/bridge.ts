@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { type IncomingMessage } from 'node:http'
+import { createServer, type IncomingMessage, type Server } from 'node:http'
 
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import { type z } from 'zod'
@@ -15,6 +15,7 @@ import {
   HubToAgentSchema,
   MAX_MESSAGE_BYTES,
   PluginMessageSchema,
+  RegisterSchema,
   type SessionInfo,
   WelcomeSchema,
 } from './protocol.js'
@@ -83,35 +84,59 @@ const isAllowedOrigin = (request: IncomingMessage): boolean => {
   return origin === undefined || origin === 'null'
 }
 
+// The plugin connects to "localhost" (Figma's manifest accepts no IP address), which can resolve to either loopback
+// address. The hub holds the port on both, so no other program can listen on the one the hub left free and sit
+// between the plugin and the hub.
+const IPV4_LOOPBACK = '127.0.0.1'
+const IPV6_LOOPBACK = '::1'
+
+const listenOn = (server: Server, port: number, host: string): Promise<number> =>
+  new Promise((resolve, reject) => {
+    server.once('error', reject)
+    server.listen(port, host, () => {
+      server.off('error', reject)
+      const address = server.address()
+      resolve(typeof address === 'object' && address !== null ? address.port : port)
+    })
+  })
+
+const closeServer = (server: Server): Promise<void> => new Promise((resolve) => server.close(() => resolve()))
+
 export class Hub {
   private readonly plugins = new Map<string, IPluginSession>()
   private readonly pending = new Map<string, IPending>()
-  private server: WebSocketServer | null = null
+  private readonly sockets = new WebSocketServer({
+    noServer: true,
+    maxPayload: MAX_MESSAGE_BYTES,
+    verifyClient: (info: { req: IncomingMessage }) => isAllowedOrigin(info.req),
+  })
+  private readonly servers: Server[] = []
 
-  constructor(private readonly token: string) {}
+  constructor(private readonly token: string) {
+    this.sockets.on('connection', (socket) => this.accept(socket))
+  }
 
-  listen(port: number): Promise<number> {
-    return new Promise((resolve, reject) => {
-      const server = new WebSocketServer({
-        host: '127.0.0.1',
-        port,
-        maxPayload: MAX_MESSAGE_BYTES,
-        verifyClient: (info: { req: IncomingMessage }) => isAllowedOrigin(info.req),
-      })
+  // Binds 127.0.0.1 first (port 0 picks a free port), then ::1 on the same port. A host without IPv6 loopback has
+  // no ::1 for anyone to listen on (EADDRNOTAVAIL), so 127.0.0.1 alone is complete there. Any other failure,
+  // EADDRINUSE included, releases both and is thrown.
+  async listen(port: number): Promise<number> {
+    const ipv4 = this.createServer()
+    const bound = await listenOn(ipv4, port, IPV4_LOOPBACK)
+    this.servers.push(ipv4)
 
-      server.once('error', (error) => {
-        server.close()
-        reject(error)
-      })
-      server.once('listening', () => {
-        server.removeAllListeners('error')
-        this.server = server
-        server.on('connection', (socket) => this.accept(socket))
+    const ipv6 = this.createServer()
 
-        const address = server.address()
-        resolve(typeof address === 'object' && address !== null ? address.port : port)
-      })
-    })
+    try {
+      await listenOn(ipv6, bound, IPV6_LOOPBACK)
+      this.servers.push(ipv6)
+    } catch (error) {
+      if (!hasCode(error, 'EADDRNOTAVAIL')) {
+        await this.close()
+        throw error
+      }
+    }
+
+    return bound
   }
 
   sessions(): SessionInfo[] {
@@ -131,18 +156,22 @@ export class Hub {
       this.settle(id, failure('The bridge hub shut down before Figma answered'))
     }
 
-    return new Promise((resolve) => {
-      for (const client of this.server?.clients ?? []) {
-        client.terminate()
-      }
+    for (const client of this.sockets.clients) {
+      client.terminate()
+    }
 
-      if (this.server === null) {
-        resolve()
-        return
-      }
+    this.sockets.close()
 
-      this.server.close(() => resolve())
-    })
+    return Promise.all(this.servers.splice(0).map(closeServer)).then(() => undefined)
+  }
+
+  private createServer(): Server {
+    const server = createServer((_request, response) => response.writeHead(426).end())
+    server.on('upgrade', (request, socket, head) =>
+      this.sockets.handleUpgrade(request, socket, head, (client) => this.sockets.emit('connection', client, request))
+    )
+
+    return server
   }
 
   private accept(socket: WebSocket): void {
@@ -164,16 +193,27 @@ export class Hub {
 
       const welcome = { type: 'welcome', proof: createProof(this.token, 'hub', hubNonce, hello.nonce) }
 
+      send(socket, welcome)
+
       if (hello.role === 'plugin') {
-        this.acceptPlugin(socket, hello.file, welcome)
+        socket.once('message', (registration) => {
+          const message = parse(RegisterSchema, registration)
+
+          if (message === null) {
+            socket.close(CLOSE_BAD_MESSAGE, 'Expected the file registration')
+            return
+          }
+
+          this.acceptPlugin(socket, message.file)
+        })
         return
       }
 
-      this.acceptAgent(socket, welcome)
+      this.acceptAgent(socket)
     })
   }
 
-  private acceptPlugin(socket: WebSocket, file: BridgeFile, welcome: object): void {
+  private acceptPlugin(socket: WebSocket, file: BridgeFile): void {
     const session = randomUUID()
 
     // A plugin reconnecting from the same file replaces its stale session; only an authenticated socket gets here.
@@ -187,7 +227,7 @@ export class Hub {
     }
 
     this.plugins.set(session, { socket, file, connectedAt: new Date() })
-    send(socket, welcome)
+    send(socket, { type: 'registered', session })
     socket.on('message', (data) => {
       const message = parse(PluginMessageSchema, data)
 
@@ -204,13 +244,18 @@ export class Hub {
     socket.on('close', () => this.dropPlugin(session, 'The Figma plugin disconnected before answering'))
   }
 
-  private acceptAgent(socket: WebSocket, welcome: object): void {
-    send(socket, welcome)
+  private acceptAgent(socket: WebSocket): void {
     socket.on('message', (data) => {
       const message = parse(AgentMessageSchema, data)
 
       if (message === null) {
         socket.close(CLOSE_BAD_MESSAGE, 'Malformed message')
+        return
+      }
+
+      // Ids are the agent's own; one still waiting must not be reused, or its answers could not be told apart.
+      if (this.isOutstanding(socket, message.id)) {
+        socket.close(CLOSE_BAD_MESSAGE, `Request id ${message.id} is already waiting for an answer`)
         return
       }
 
@@ -240,11 +285,6 @@ export class Hub {
     agent: IPending['agent'],
     resolve: (result: CommandResult) => void
   ): void {
-    if (agent !== null && this.isOutstanding(agent)) {
-      resolve(failure(`Request ${agent.id} is already waiting for an answer on this connection`))
-      return
-    }
-
     const session = this.resolveSession(requested)
 
     if (typeof session !== 'string') {
@@ -264,9 +304,9 @@ export class Hub {
     }
   }
 
-  private isOutstanding(agent: NonNullable<IPending['agent']>): boolean {
+  private isOutstanding(socket: WebSocket, id: string): boolean {
     for (const waiting of this.pending.values()) {
-      if (waiting.agent?.socket === agent.socket && waiting.agent.id === agent.id) {
+      if (waiting.agent?.socket === socket && waiting.agent.id === id) {
         return true
       }
     }
@@ -347,6 +387,12 @@ class RemoteAgent {
       let hubNonce: string | null = null
       let reason: string | null = null
       ignoreErrors(socket)
+
+      if (signal.aborted) {
+        socket.terminate()
+        reject(new Error('The bridge closed before connecting to the hub'))
+        return
+      }
 
       const abort = (): void => {
         reason = 'The bridge closed while connecting to the hub'

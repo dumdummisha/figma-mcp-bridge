@@ -16,7 +16,8 @@ const sessionParameter = z
 
 const timeoutParameter = z
   .number()
-  .positive()
+  // 1 ms is the smallest whole delay the bridge protocol carries.
+  .min(0.001)
   .max(MAX_TIMEOUT_MS / 1000)
   .describe(
     'Seconds to wait for Figma to answer. Figma cannot be interrupted, so a script that outlives this keeps running in the file.'
@@ -59,9 +60,9 @@ const main = async (): Promise<void> => {
         'a Uint8Array becomes a base64 string, a bigint a decimal string, and a circular reference "[circular]". ' +
         'console.log lines come back as logs. The plugin uses dynamic page loading: use figma.getNodeByIdAsync, ' +
         'figma.setCurrentPageAsync and page.loadAsync() before reading another page, and figma.loadFontAsync before ' +
-        'editing text. One command runs at a time per file; a second one fails as busy until the first finishes, even ' +
-        'when its caller stopped waiting. The edits a run makes before it returns or throws are one undo step; an error ' +
-        'does not roll them back.',
+        'editing text. Each plugin window runs one command at a time; a second one fails as busy until the first ' +
+        'finishes, even when its caller stopped waiting. The bridge closes an undo step when a run returns or throws, so ' +
+        'its edits undo together unless the script commits undo itself; an error does not roll them back.',
       inputSchema: { code: z.string().min(1), timeoutSeconds: timeoutParameter, session: sessionParameter },
     },
     async ({ code, timeoutSeconds, session }) => {
