@@ -33,8 +33,9 @@ const isNode = (value: Record<string, unknown>): boolean =>
 // decimal string, and a reference back to an object that contains it "[circular]". An object reached twice without a
 // cycle is written both times. undefined, a function or a symbol becomes undefined, which the caller omits.
 const toJson = (value: unknown, key: string, ancestors: Set<object>): unknown => {
-  const item =
-    isRecord(value) && typeof value.toJSON === 'function' ? (value.toJSON as (key: string) => unknown)(key) : value
+  // Read toJSON once, as JSON.stringify does, so a getter cannot hand back a different value on a second read.
+  const toJSON: unknown = isRecord(value) ? value.toJSON : undefined
+  const item = typeof toJSON === 'function' ? (toJSON as (key: string) => unknown).call(value, key) : value
 
   if (typeof item === 'bigint') {
     return item.toString()
@@ -63,8 +64,15 @@ const toJson = (value: unknown, key: string, ancestors: Set<object>): unknown =>
   ancestors.add(item)
 
   try {
+    // Walk an array by index, as JSON does; its own properties (even one named "map") are not elements.
     if (Array.isArray(item)) {
-      return item.map((element, index) => toJson(element, String(index), ancestors) ?? null)
+      const elements: unknown[] = []
+
+      for (let index = 0; index < item.length; index++) {
+        elements.push(toJson(item[index], String(index), ancestors) ?? null)
+      }
+
+      return elements
     }
 
     const result: Record<string, unknown> = {}

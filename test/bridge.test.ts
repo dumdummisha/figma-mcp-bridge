@@ -1,14 +1,20 @@
 import { readFileSync } from 'node:fs'
 import { createServer, type Server, type Socket } from 'node:net'
+import { networkInterfaces } from 'node:os'
 
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket, WebSocketServer } from 'ws'
 
-import { Bridge, HANDSHAKE_TIMEOUT_MS, Hub } from '../src/bridge.js'
+import { Bridge, HANDSHAKE_TIMEOUT_MS, Hub, isMissingIpv6 } from '../src/bridge.js'
 import { createNonce, createProof, isValidProof, type ProofLabel } from '../src/handshake.js'
 import { BRIDGE_PORT, type CommandResult, MAX_MESSAGE_BYTES } from '../src/protocol.js'
 
 const TOKEN = createNonce()
+
+// The IPv6 loopback tests need a ::1 address on the machine running them.
+const hasIpv6Loopback = Object.values(networkInterfaces())
+  .flat()
+  .some((address) => address?.address === '::1')
 const TIMEOUT_MS = 2000
 
 const cleanups: (() => Promise<void> | void)[] = []
@@ -114,7 +120,7 @@ const connectAgent = async (port: number): Promise<WebSocket> => {
   return socket
 }
 
-const agentRequest = (socket: WebSocket, id: string): Promise<CommandResult> =>
+const agentRequest = (socket: WebSocket, id: string, code = ''): Promise<CommandResult> =>
   new Promise((resolve) => {
     const onMessage = (data: Buffer): void => {
       const message = JSON.parse(data.toString()) as { id: string; result: CommandResult }
@@ -131,7 +137,7 @@ const agentRequest = (socket: WebSocket, id: string): Promise<CommandResult> =>
         type: 'request',
         id,
         session: null,
-        command: { kind: 'run', code: '' },
+        command: { kind: 'run', code },
         timeoutMs: TIMEOUT_MS,
       })
     )
@@ -193,7 +199,7 @@ describe('Hub', () => {
     expect(status).toBe(401)
   })
 
-  it('accepts plugins on both loopback addresses that localhost resolves to', async () => {
+  it.runIf(hasIpv6Loopback)('accepts plugins on both loopback addresses that localhost resolves to', async () => {
     const { hub, port } = await startHub()
     const socket = new WebSocket(`ws://[::1]:${port}`)
     cleanups.push(() => socket.terminate())
@@ -203,15 +209,18 @@ describe('Hub', () => {
     expect(hub.sessions()).toHaveLength(0)
   })
 
-  it('does not start when another program holds the port on the IPv6 loopback address', async () => {
-    const port = await freePort()
-    const squatter = createServer()
-    await new Promise<void>((resolve) => squatter.listen(port, '::1', resolve))
-    cleanups.push(() => new Promise<void>((done) => squatter.close(() => done())))
-    const hub = new Hub(TOKEN)
+  it.runIf(hasIpv6Loopback)(
+    'does not start when another program holds the port on the IPv6 loopback address',
+    async () => {
+      const port = await freePort()
+      const squatter = createServer()
+      await new Promise<void>((resolve) => squatter.listen(port, '::1', resolve))
+      cleanups.push(() => new Promise<void>((done) => squatter.close(() => done())))
+      const hub = new Hub(TOKEN)
 
-    await expect(hub.listen(port)).rejects.toThrow('EADDRINUSE')
-  })
+      await expect(hub.listen(port)).rejects.toThrow('EADDRINUSE')
+    }
+  )
 
   it('survives a client that sends an invalid WebSocket frame', async () => {
     const { hub, port } = await startHub()
@@ -291,15 +300,15 @@ describe('Hub', () => {
 
   it('gives each agent its own answer when two agents use the same request id', async () => {
     const { port } = await startHub()
-    const answers = ['first', 'second']
-    await connectPlugin(port, 'file-1', () => ({ ok: true, value: answers.shift(), logs: [] }))
+    await connectPlugin(port, 'file-1', (command) => ({ ok: true, value: command, logs: [] }))
     const one = await connectAgent(port)
     const two = await connectAgent(port)
     const id = '00000000-0000-4000-8000-000000000000'
 
-    const results = await Promise.all([agentRequest(one, id), agentRequest(two, id)])
+    const [first, second] = await Promise.all([agentRequest(one, id, 'one'), agentRequest(two, id, 'two')])
 
-    expect(results.map((result) => (result.ok ? result.value : null)).sort()).toEqual(['first', 'second'])
+    expect(first).toEqual({ ok: true, value: { kind: 'run', code: 'one' }, logs: [] })
+    expect(second).toEqual({ ok: true, value: { kind: 'run', code: 'two' }, logs: [] })
   })
 
   it('closes an agent connection that reuses an id still waiting for an answer', async () => {
@@ -326,6 +335,16 @@ describe('Hub', () => {
 
     expect(registeredBefore).toBe(0)
     expect(await closed).toBe(4003)
+  })
+})
+
+describe('isMissingIpv6', () => {
+  it('treats a missing ::1 address or a missing IPv6 family as nothing to hold, and a held port as a conflict', () => {
+    const withCode = (code: string): Error => Object.assign(new Error(code), { code })
+
+    expect(isMissingIpv6(withCode('EADDRNOTAVAIL'))).toBe(true)
+    expect(isMissingIpv6(withCode('EAFNOSUPPORT'))).toBe(true)
+    expect(isMissingIpv6(withCode('EADDRINUSE'))).toBe(false)
   })
 })
 

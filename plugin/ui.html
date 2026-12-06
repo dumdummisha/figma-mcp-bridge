@@ -278,6 +278,11 @@
     }
 
     if (message.type === 'storageError') {
+      // A failure while proving ends that attempt, so its deadline does not later blame the server.
+      if (connection !== null && connection.phase === 'proving') {
+        abandon()
+      }
+
       show('error', 'Figma storage failed', `${message.message} Close and run the plugin again.`)
       return
     }

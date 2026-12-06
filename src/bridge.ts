@@ -100,6 +100,11 @@ const listenOn = (server: Server, port: number, host: string): Promise<number> =
     })
   })
 
+// EADDRNOTAVAIL: the host has no ::1 address. EAFNOSUPPORT: the host has no IPv6 at all. Either way no program can
+// listen on ::1, so there is nothing to hold.
+export const isMissingIpv6 = (error: unknown): boolean =>
+  hasCode(error, 'EADDRNOTAVAIL') || hasCode(error, 'EAFNOSUPPORT')
+
 const closeServer = (server: Server): Promise<void> => new Promise((resolve) => server.close(() => resolve()))
 
 export class Hub {
@@ -117,8 +122,8 @@ export class Hub {
   }
 
   // Binds 127.0.0.1 first (port 0 picks a free port), then ::1 on the same port. A host without IPv6 loopback has
-  // no ::1 for anyone to listen on (EADDRNOTAVAIL), so 127.0.0.1 alone is complete there. Any other failure,
-  // EADDRINUSE included, releases both and is thrown.
+  // no ::1 for anyone to listen on, so 127.0.0.1 alone is complete there. Any other failure, EADDRINUSE included,
+  // releases both and is thrown.
   async listen(port: number): Promise<number> {
     const ipv4 = this.createServer()
     const bound = await listenOn(ipv4, port, IPV4_LOOPBACK)
@@ -130,7 +135,7 @@ export class Hub {
       await listenOn(ipv6, bound, IPV6_LOOPBACK)
       this.servers.push(ipv6)
     } catch (error) {
-      if (!hasCode(error, 'EADDRNOTAVAIL')) {
+      if (!isMissingIpv6(error)) {
         await this.close()
         throw error
       }
