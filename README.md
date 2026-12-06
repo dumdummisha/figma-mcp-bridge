@@ -1,6 +1,6 @@
 # Figma MCP Bridge
 
-An MCP server that lets AI agents (Claude Code, OpenCode, any MCP client) edit Figma files through the Figma Plugin API, the same API Figma's own `use_figma` tool runs scripts against. A development plugin runs in the open file in the Figma desktop app and talks to the server over a localhost WebSocket, so there is no MCP call quota: the only limits are Figma's own.
+An MCP server that lets AI agents (Claude Code, OpenCode, Codex, Antigravity CLI, any MCP client) edit Figma files through the Figma Plugin API, the same API Figma's own `use_figma` tool runs scripts against. A development plugin runs in the open file in the Figma desktop app and talks to the server over a localhost WebSocket, so there is no MCP call quota: the only limits are Figma's own.
 
 ## How it works
 
@@ -31,11 +31,15 @@ pnpm install
 pnpm build
 ```
 
-1. Add the server to your agent, for example Claude Code:
+1. Add the server to your agent:
 
    ```sh
-   claude mcp add --scope user figma-bridge -- node /absolute/path/to/figma-mcp-bridge/dist/cli.js
+   claude mcp add --scope user figma-bridge -- node /absolute/path/to/figma-mcp-bridge/dist/cli.js # Claude Code
+   codex mcp add figma-bridge -- node /absolute/path/to/figma-mcp-bridge/dist/cli.js               # Codex
+   agy mcp add figma-bridge node /absolute/path/to/figma-mcp-bridge/dist/cli.js                    # Antigravity CLI
    ```
+
+   In OpenCode, add it under `mcp.servers` in `opencode.json` as `"figma-bridge": { "type": "local", "command": ["node", "/absolute/path/to/figma-mcp-bridge/dist/cli.js"] }`.
 
    The first start creates the token file `~/.figma-mcp-bridge/token` (mode 0600).
 

@@ -1,6 +1,6 @@
 {
   "name": "figma-mcp-bridge",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "description": "MCP server that lets AI agents edit Figma files through a local development plugin, with no MCP call quota",
   "scripts": {
     "build": "tsc -p tsconfig.json && esbuild plugin/src/code.ts --bundle --target=es2017 --outfile=plugin/dist/code.js",
@@ -27,12 +27,13 @@
   "packageManager": "pnpm@12.26.0",
   "type": "module",
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@modelcontextprotocol/server": "^2.4.0",
     "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@figma/plugin-typings": "^1.143.0",
+    "@modelcontextprotocol/client": "^2.4.0",
     "@types/node": "^26.6.11",
     "@types/ws": "^8.18.2",
     "esbuild": "^0.28.2",
