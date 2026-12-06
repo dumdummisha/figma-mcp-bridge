@@ -4,10 +4,11 @@
   "description": "MCP server that lets AI agents edit Figma files through a local development plugin, with no MCP call quota",
   "scripts": {
     "build": "tsc -p tsconfig.json && esbuild plugin/src/code.ts --bundle --target=es2017 --outfile=plugin/dist/code.js",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.plugin.json",
-    "test": "vitest run",
+    "typecheck": "tsc -p tsconfig.test.json && tsc -p tsconfig.plugin.json",
+    "test": "vitest run --exclude test/cli.test.ts",
     "format": "prettier --write .",
-    "format:check": "prettier --check ."
+    "format:check": "prettier --check .",
+    "test:smoke": "pnpm build && vitest run test/cli.test.ts"
   },
   "keywords": [
     "figma",

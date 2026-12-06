@@ -67,9 +67,9 @@ const connect = async (
 // A JSON result or domain error is exactly one text block.
 const parseText = (result: Awaited<ReturnType<Client['callTool']>>): { error: { message: string } } => {
   expect(result.content).toStrictEqual([{ type: 'text', text: expect.any(String) }])
-  const [block] = result.content as [{ text: string }]
+  const [block] = result.content
 
-  return JSON.parse(block.text) as { error: { message: string } }
+  return JSON.parse(block?.type === 'text' ? block.text : 'null') as { error: { message: string } }
 }
 
 describe('createServer', () => {

@@ -17,6 +17,9 @@ const hasIpv6Loopback = Object.values(networkInterfaces())
   .flat()
   .some((address) => address?.address === '::1')
 const TIMEOUT_MS = 2000
+// Antigravity, the strictest measured client, sends SIGKILL about 300 ms after closing stdin (develop-mcp-servers,
+// clients.md), so closing the hub fits inside that.
+const SHUTDOWN_BUDGET_MS = 300
 // A signal for requests no test cancels.
 const UNCANCELLED = new AbortController().signal
 
@@ -393,7 +396,7 @@ describe('Hub', () => {
     HANDSHAKE_TIMEOUT_MS * 2
   )
 
-  it('closes an HTTP connection that never upgraded when it shuts down', async () => {
+  it('closes an HTTP connection that never upgraded within the shutdown budget', async () => {
     // Arrange - a complete request answered with 426, then half of a second one on the same connection
     const { hub, port } = await startHub()
     const socket = connect(port, '127.0.0.1')
@@ -406,10 +409,12 @@ describe('Hub', () => {
     await answered
 
     // Act
+    const started = performance.now()
     await hub.close()
+    await closed
 
     // Assert
-    await closed
+    expect(performance.now() - started).toBeLessThan(SHUTDOWN_BUDGET_MS)
   })
 
   it('does not register a plugin before it names its file, and refuses anything else in its place', async () => {

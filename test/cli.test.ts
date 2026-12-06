@@ -1,26 +1,33 @@
-import { execFile, spawn } from 'node:child_process'
+// Drives the built CLI over real stdio. Run it with `pnpm test:smoke`, which builds dist/cli.js first.
+import { type ChildProcessByStdio, spawn } from 'node:child_process'
 import { once } from 'node:events'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
+import { type Readable, type Writable } from 'node:stream'
 
 import { Client } from '@modelcontextprotocol/client'
 import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
-import { beforeAll, describe, expect, it, onTestFinished } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
 
 import { BRIDGE_PORT } from '../src/protocol.js'
+import { hasCode } from '../src/token.js'
+
+// Antigravity, the strictest measured client, sends SIGKILL about 300 ms after closing stdin (develop-mcp-servers,
+// clients.md), so every shutdown path finishes within that.
+const SHUTDOWN_BUDGET_MS = 300
 
 const hasIpv6Loopback = Object.values(networkInterfaces())
   .flat()
   .some((address) => address?.address === '::1')
 
+// Only a port another program holds reads as taken; any other bind error fails the run with its cause.
 const canBind = (port: number, host: string): Promise<boolean> =>
-  new Promise((resolve) => {
+  new Promise((resolve, reject) => {
     const server = createServer()
-    server.once('error', () => resolve(false))
+    server.once('error', (error) => (hasCode(error, 'EADDRINUSE') ? resolve(false) : reject(error)))
     server.listen(port, host, () => server.close(() => resolve(true)))
   })
 
@@ -50,56 +57,42 @@ const startCli = async () => {
   const client = new Client({ name: 'smoke', version: '1.0.0' }, { versionNegotiation: { mode: 'auto' } })
   await client.connect(new StdioServerTransport(child.stdout, child.stdin))
 
-  const status = async (): Promise<unknown> => {
+  const role = async (): Promise<unknown> => {
     const result = await client.callTool({ name: 'figma_status', arguments: {} })
-    const [block] = result.content as { text: string }[]
+    const [block] = result.content
 
-    return (JSON.parse(block?.text ?? 'null') as { role: string }).role
+    return (JSON.parse(block?.type === 'text' ? block.text : 'null') as { role: string }).role
   }
-  await expect.poll(status).toBe('hub')
+  await expect.poll(role).toBe('hub')
 
   return { child, client, exited }
 }
 
-// The CLI binds the fixed bridge port, which CI leaves free; on a machine where a hub already holds it, these skip.
-describe.runIf(await isPortFree())('built CLI over stdio', () => {
-  beforeAll(async () => {
-    await promisify(execFile)('node_modules/.bin/tsc', ['-p', 'tsconfig.json'])
-  })
-
-  it('answers discovery on protocol 2026-07-28 and lists its tools', async () => {
-    const { client } = await startCli()
-
+// CI leaves the fixed bridge port free and must run this suite; on a desktop an agent session may hold the port.
+describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI over stdio', () => {
+  it.for<[string, (child: ChildProcessByStdio<Writable, Readable, null>) => void]>([
+    ['SIGINT', (child) => child.kill('SIGINT')],
+    ['stdin EOF', (child) => child.stdin.end()],
+    [
+      'a stdin line longer than the read buffer',
+      (child) => child.stdin.write(Buffer.alloc(STDIO_DEFAULT_MAX_BUFFER_SIZE + 1, ' ')),
+    ],
+  ])('answers discovery, then exits on %s within the shutdown budget and frees the port', async ([, trigger]) => {
+    // Arrange
+    const { child, client, exited } = await startCli()
     const { tools } = await client.listTools()
 
+    // Act
+    const started = performance.now()
+    trigger(child)
+    const exit = await exited
+    const elapsed = performance.now() - started
+
+    // Assert
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
     expect(tools.map((tool) => tool.name)).toStrictEqual(['figma_status', 'figma_run_script', 'figma_export_png'])
-  })
-
-  it('exits on SIGINT and frees the port', async () => {
-    const { child, exited } = await startCli()
-
-    child.kill('SIGINT')
-
-    expect(await exited).toStrictEqual([0, null])
-    expect(await isPortFree()).toBe(true)
-  })
-
-  it('exits on stdin EOF and frees the port', async () => {
-    const { child, exited } = await startCli()
-
-    child.stdin.end()
-
-    expect(await exited).toStrictEqual([0, null])
-    expect(await isPortFree()).toBe(true)
-  })
-
-  it('exits when a stdin line outgrows the read buffer and frees the port', async () => {
-    const { child, exited } = await startCli()
-
-    child.stdin.write(Buffer.alloc(STDIO_DEFAULT_MAX_BUFFER_SIZE + 1, ' '))
-
-    expect(await exited).toStrictEqual([0, null])
+    expect(exit).toStrictEqual([0, null])
+    expect(elapsed).toBeLessThan(SHUTDOWN_BUDGET_MS)
     expect(await isPortFree()).toBe(true)
   })
 })
