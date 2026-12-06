@@ -39,11 +39,14 @@ const isPortFree = async (): Promise<boolean> =>
 const startCli = async () => {
   // A private home gives the CLI its own token, so it never reads the user's.
   const home = await mkdtemp(join(tmpdir(), 'figma-bridge-home-'))
+
   const child = spawn(process.execPath, ['dist/cli.js'], {
     env: { HOME: home, PATH: process.env.PATH },
     stdio: ['pipe', 'pipe', 'inherit'],
   })
+
   const exited = once(child, 'exit') as Promise<[number | null, NodeJS.Signals | null]>
+
   onTestFinished(async () => {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGKILL')
@@ -64,6 +67,7 @@ const startCli = async () => {
 
     return (JSON.parse(block?.type === 'text' ? block.text : 'null') as { role: string }).role
   }
+
   await expect.poll(role).toBe('hub')
 
   return { child, client, exited }
@@ -96,9 +100,11 @@ describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI 
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
     expect(tools.map((tool) => tool.name)).toStrictEqual(['figma_status', 'figma_run_script', 'figma_export_png'])
     expect(exit).toStrictEqual([0, null])
+
     if (isTimed) {
       expect(elapsed).toBeLessThan(SHUTDOWN_BUDGET_MS)
     }
+
     expect(await isPortFree()).toBe(true)
   })
 

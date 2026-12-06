@@ -47,9 +47,11 @@ const pngSize = (bytes: Uint8Array): { width: number; height: number } => {
 
 const run = async (code: string): Promise<Result> => {
   const logs: string[] = []
+
   const write = (...args: unknown[]): void => {
     logs.push(args.map((arg) => (typeof arg === 'string' ? arg : (toJsonText(arg) ?? 'null'))).join(' '))
   }
+
   const capture = { log: write, info: write, warn: write, error: write }
   let result: Result
 
@@ -179,6 +181,7 @@ const handle = async (message: Record<string, unknown>): Promise<void> => {
   }
 
   const command = parseCommand(message.command)
+
   const result: Result =
     command === null
       ? { ok: false, error: { message: 'The plugin received a malformed command' }, logs: [] }

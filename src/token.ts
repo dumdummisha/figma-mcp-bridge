@@ -43,12 +43,14 @@ const step = async <T>(description: string, run: () => Promise<T>): Promise<T> =
 export const loadToken = async (directory: string, signal: AbortSignal): Promise<string> => {
   const path = join(directory, 'token')
   await step(`Creating the token folder ${directory}`, () => mkdir(directory, { recursive: true, mode: 0o700 }))
+
   assertPrivate(
     await step(`Reading the token folder ${directory}`, () => lstat(directory)),
     directory,
     'directory',
     directory
   )
+
   await assertNoAccessList(directory, directory, signal)
 
   const existing = await readToken(directory, path, signal)
@@ -67,6 +69,7 @@ export const loadToken = async (directory: string, signal: AbortSignal): Promise
   // The exclusive open made the temporary file this load's own, so it is removed however publishing ends.
   try {
     await step(`Writing the token to ${temporary}`, () => file.writeFile(`${token}\n`).finally(() => file.close()))
+
     const isPublished = await link(temporary, path).then(
       () => true,
       (error: unknown) => {
@@ -160,9 +163,11 @@ const assertPrivate = (
 // file with an ACL by a "+" after the mode, and any ACL there is refused.
 const assertNoAccessList = async (path: string, directory: string, signal: AbortSignal): Promise<void> => {
   const isMac = process.platform === 'darwin'
+
   const { stdout } = await step(`Listing the access control list of ${path} with /bin/ls`, () =>
     promisify(execFile)('/bin/ls', [isMac ? '-lde' : '-ld', path], { signal })
   )
+
   const [modeLine = '', ...entries] = stdout.trimEnd().split('\n')
   const grantsAccess = isMac ? entries.some((entry) => / allow /.test(entry)) : /^\S+\+/.test(modeLine)
 

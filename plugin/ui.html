@@ -129,6 +129,7 @@
     abandon()
 
     const socket = new WebSocket(SERVER_URL)
+
     const current = {
       socket,
       phase: 'challenge',
@@ -138,7 +139,9 @@
       failure: null,
       deadline: null,
     }
+
     connection = current
+
     current.deadline = setTimeout(() => {
       current.failure = `The program on port ${PORT} did not complete the handshake in time.`
       socket.close()
@@ -238,10 +241,12 @@
         message.result.ok === true
           ? 'The command finished in Figma, but its result'
           : 'The command failed in Figma, and its error report'
+
       const error =
         `${outcome} is ${size} bytes, more than the ${MAX_MESSAGE_BYTES} the bridge accepts, so it was not delivered. ` +
         'Return less from a script, or export at a smaller scale; a script may have changed the file, so inspect it ' +
         'before running the script again.'
+
       text = JSON.stringify({
         type: 'response',
         id: message.id,

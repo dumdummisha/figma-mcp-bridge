@@ -36,6 +36,7 @@ describe('plugin HMAC-SHA256', () => {
     expect(hmacSha256Hex(token, `plugin\n${hubNonce}\n${clientNonce}`)).toBe(
       createProof(token, 'plugin', hubNonce, clientNonce)
     )
+
     expect(hmacSha256Hex(token, `hub\n${hubNonce}\n${clientNonce}`)).toBe(
       createProof(token, 'hub', hubNonce, clientNonce)
     )

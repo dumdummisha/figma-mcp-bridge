@@ -29,10 +29,12 @@ const shutdown = (): void => {
 // The transport closes itself on stdin's end or close, a stdout write error and a read buffer overflow; serveStdio
 // sets onclose for its own teardown, so the process shutdown is chained after it.
 const closeConnection = transport.onclose
+
 transport.onclose = () => {
   closeConnection?.()
   shutdown()
 }
+
 process.on('SIGINT', shutdown)
 process.on('SIGTERM', shutdown)
 void bridge.start()

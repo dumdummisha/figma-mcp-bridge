@@ -46,8 +46,10 @@ export const listenAsImpostor = async (): Promise<IListener & { hellos: unknown[
   const impostor = new WebSocketServer({ host: '127.0.0.1', port: 0 })
   const port = await boundPort(impostor)
   const hellos: unknown[] = []
+
   impostor.on('connection', (socket) => {
     socket.send(JSON.stringify({ type: 'challenge', nonce: createNonce() }))
+
     socket.on('message', (data) => {
       hellos.push(JSON.parse(data.toString()))
       socket.send(JSON.stringify({ type: 'welcome', proof: createNonce() }))
@@ -67,9 +69,11 @@ export const listenAsSilentHub = async (
   const port = await boundPort(hub)
   const received: unknown[] = []
   const agents: WebSocket[] = []
+
   hub.on('connection', (socket) => {
     const hubNonce = createNonce()
     socket.send(JSON.stringify({ type: 'challenge', nonce: hubNonce }))
+
     socket.once('message', (data) => {
       const hello = JSON.parse(data.toString()) as { nonce: string }
       socket.send(JSON.stringify({ type: 'welcome', proof: createProof(token, 'hub', hubNonce, hello.nonce) }))

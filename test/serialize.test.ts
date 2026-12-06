@@ -19,13 +19,16 @@ describe('serialize', () => {
       'an array its first element shortens',
       () => {
         const array = ['a', 'b']
+
         Object.defineProperty(array, 0, {
           get: () => {
             array.length = 1
+
             return 'first'
           },
           configurable: true,
         })
+
         return array
       },
     ],
@@ -39,10 +42,12 @@ describe('serialize', () => {
       'a toJSON getter, read once',
       () => {
         let reads = 0
+
         return {
           value: {
             get toJSON() {
               reads += 1
+
               return reads === 1 ? () => 'first read' : () => 'later read'
             },
           },
@@ -60,9 +65,11 @@ describe('serialize', () => {
       'an id getter on an object that is not a node',
       () => {
         let reads = 0
+
         return {
           get id() {
             reads += 1
+
             return reads
           },
         }
@@ -74,6 +81,7 @@ describe('serialize', () => {
       'one object at two keys',
       () => {
         const shared = { kept: 1 }
+
         return { one: shared, two: shared }
       },
     ],

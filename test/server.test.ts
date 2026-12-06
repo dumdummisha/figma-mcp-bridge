@@ -39,6 +39,7 @@ afterEach(async () => {
 
 const fakeBridge = (result: CommandResult) => {
   const requests: IRecordedRequest[] = []
+
   const bridge = {
     status: (): Promise<BridgeStatus> => Promise.resolve({ role: 'hub', port: BRIDGE_PORT, sessions: [] }),
     request: (session: string | null, command: Command, timeoutMs: number): Promise<CommandResult> => {
@@ -61,10 +62,13 @@ const connect = async (
 ): Promise<Client> => {
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
   const send = serverTransport.send.bind(serverTransport)
+
   serverTransport.send = (message, options) => {
     sent.push(`${JSON.stringify(message)}\n`)
+
     return send(message, options)
   }
+
   const handle = serveStdio(() => createServer(bridge, skills), { ...SERVE_OPTIONS, transport: serverTransport })
   const client = new Client({ name: 'test', version: '1.0.0' }, { versionNegotiation: { mode } })
 
@@ -72,6 +76,7 @@ const connect = async (
     await client.close()
     await handle.close()
   })
+
   await client.connect(clientTransport)
 
   return client
@@ -88,6 +93,7 @@ const parseText = (result: Awaited<ReturnType<Client['callTool']>>): { error: { 
 describe('createServer', () => {
   it('serves protocol 2026-07-28 with brief instructions, annotated tools and the package version', async () => {
     const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
+
     const { version } = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8')) as {
       version: string
     }
@@ -100,6 +106,7 @@ describe('createServer', () => {
     expect(client.getInstructions()).toContain('figma_status')
     expect(client.getInstructions()).toContain(SKILL_URI)
     expect(client.getInstructions()?.length).toBeLessThanOrEqual(512)
+
     expect(tools.map((tool) => [tool.name, tool.annotations])).toStrictEqual([
       ['figma_status', { readOnlyHint: true, openWorldHint: false }],
       ['figma_run_script', { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }],
@@ -135,6 +142,7 @@ describe('createServer', () => {
         size: Buffer.byteLength(GUIDE_TEXT),
       },
     ])
+
     expect(contents).toStrictEqual([{ uri: SKILL_URI, mimeType: 'text/markdown', text: GUIDE_TEXT }])
   })
 
@@ -149,6 +157,7 @@ describe('createServer', () => {
 
   it('returns a rejected status as a plain-text error result', async () => {
     const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
+
     const client = await connect({
       ...bridge,
       status: () => Promise.reject(new Error('The bridge hub did not list the sessions')),
@@ -219,6 +228,7 @@ describe('createServer', () => {
     // Arrange - a bridge that answers only once its signal is aborted
     const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
     const signals: AbortSignal[] = []
+
     const client = await connect({
       ...bridge,
       request: (_session, _command, _timeoutMs, signal) => {
@@ -229,11 +239,14 @@ describe('createServer', () => {
         )
       },
     })
+
     const cancel = new AbortController()
+
     const call = client.callTool(
       { name: 'figma_run_script', arguments: { code: 'return 1', timeoutSeconds: 60 } },
       { signal: cancel.signal }
     )
+
     await expect.poll(() => signals.length).toBe(1)
 
     // Act
@@ -282,6 +295,7 @@ describe('createServer', () => {
 
     // Assert
     const message = 'The bridge could not load its token: The token file is a symbolic link. Delete it.'
+
     expect(results.map((result) => [result.isError, parseText(result).error.message])).toStrictEqual([
       [true, message],
       [true, message],
@@ -294,11 +308,13 @@ describe('createServer', () => {
     const sent: string[] = []
     let size = 0
     const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
+
     const client = await connect(
       { ...bridge, request: () => Promise.resolve({ ok: true, value: 'x'.repeat(size), logs: [] }) },
       'auto',
       sent
     )
+
     const run = () => client.callTool({ name: 'figma_run_script', arguments: { code: 'return x', timeoutSeconds: 5 } })
     await run()
     const probe = sent.at(-1) ?? ''
@@ -321,11 +337,15 @@ describe('createServer', () => {
     // Arrange - a line of exactly the budget, then a chunk of one full read (64 KiB, libuv's read size) holding its
     // newline and the start of the next message: the most the client's buffer holds at once
     const readBytes = 64 * 1024
+
     const line = (bytes: number): Buffer => {
       const empty = `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { pad: '' } })}\n`
+
       return Buffer.from(empty.replace('"pad":""', `"pad":"${'z'.repeat(bytes - empty.length)}"`))
     }
+
     const next = line(readBytes * 2)
+
     const feed = (first: Buffer): unknown[] => {
       const reader = new ReadBuffer()
       reader.append(first.subarray(0, -1))
@@ -384,6 +404,7 @@ describe('createServer', () => {
     const result = await client.callTool({ name, arguments: args })
 
     expect(result.isError).toBe(true)
+
     expect(parseText(result).error.message).toMatch(
       new RegExp(
         `^${advice.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}.* It comes to \\d+ bytes; one response carries ${MAX_LINE_BYTES}\\.$`
@@ -393,6 +414,7 @@ describe('createServer', () => {
 
   it('never echoes caller input in a replacement', async () => {
     const nodeId = 'n'.repeat(MAX_LINE_BYTES)
+
     const client = await connect(
       fakeBridge({ ok: true, value: { base64: 'iVBO', width: 1, height: 1 }, logs: [] }).bridge
     )
@@ -416,6 +438,7 @@ describe('createServer', () => {
     })
 
     expect(requests).toEqual([{ session: null, command: { kind: 'export', nodeId: '1:2', scale: 2 }, timeoutMs: 5000 }])
+
     expect(result.content).toEqual([
       { type: 'image', data: 'iVBO', mimeType: 'image/png' },
       { type: 'text', text: 'Node 1:2 at scale 2: 20 × 10 px' },

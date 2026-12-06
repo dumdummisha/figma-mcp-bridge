@@ -16,6 +16,7 @@ const TOKEN = createNonce()
 const hasIpv6Loopback = Object.values(networkInterfaces())
   .flat()
   .some((address) => address?.address === '::1')
+
 const TIMEOUT_MS = 2000
 // Antigravity, the strictest measured client, sends SIGKILL about 300 ms after closing stdin (develop-mcp-servers,
 // clients.md), so closing the hub fits inside that.
@@ -80,6 +81,7 @@ const handshake = (socket: WebSocket, role: 'plugin' | 'agent', token = TOKEN): 
   new Promise((resolve, reject) => {
     const clientNonce = createNonce()
     let hubNonce = ''
+
     const onMessage = (data: Buffer): void => {
       const message = JSON.parse(data.toString()) as { type: string; nonce: string; proof: string }
 
@@ -113,10 +115,12 @@ const connectPlugin = async (
 ): Promise<WebSocket> => {
   const socket = openSocket(port)
   await handshake(socket, 'plugin')
+
   await new Promise<void>((resolve) => {
     socket.once('message', () => resolve())
     socket.send(JSON.stringify({ type: 'register', file: { key: fileKey, name: 'Design' } }))
   })
+
   socket.on('message', (data) => {
     const message = JSON.parse(data.toString()) as { id: string; command: unknown }
     const result = answer(message.command, message.id)
@@ -149,6 +153,7 @@ const agentRequest = (socket: WebSocket, id: string, code = ''): Promise<Command
     }
 
     socket.on('message', onMessage)
+
     socket.send(
       JSON.stringify({
         type: 'request',
@@ -296,10 +301,13 @@ describe('Hub', () => {
     // Arrange - the plugin receives the request and never answers
     const { hub, port } = await startHub()
     const ids: string[] = []
+
     await connectPlugin(port, 'file-1', (_command, id) => {
       ids.push(id)
+
       return null
     })
+
     const cancel = new AbortController()
     const pending = hub.request(null, { kind: 'run', code: '' }, MAX_TIMEOUT_MS, cancel.signal)
     await expect.poll(() => ids.length).toBe(1)
@@ -314,14 +322,17 @@ describe('Hub', () => {
   it('times a request out, and drops the late answer instead of giving it to the next request', async () => {
     const { hub, port } = await startHub()
     const ids: string[] = []
+
     const plugin = await connectPlugin(port, 'file-1', (_command, id) => {
       ids.push(id)
+
       return null
     })
 
     const late = await hub.request(null, { kind: 'run', code: '' }, 50, UNCANCELLED)
     const next = hub.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
     await expect.poll(() => ids.length).toBe(2)
+
     for (const [index, id] of ids.entries()) {
       plugin.send(JSON.stringify({ type: 'response', id, result: { ok: true, value: `answer ${index}`, logs: [] } }))
     }
@@ -349,10 +360,13 @@ describe('Hub', () => {
     // Arrange - the plugin leaves the first request unanswered and answers the second
     const { port } = await startHub()
     const ids: string[] = []
+
     await connectPlugin(port, 'file-1', (_command, id) => {
       ids.push(id)
+
       return ids.length === 1 ? null : { ok: true, value: 'second', logs: [] }
     })
+
     const agent = await connectAgent(port)
     const id = '00000000-0000-4000-8000-000000000003'
     void agentRequest(agent, id)
@@ -400,9 +414,11 @@ describe('Hub', () => {
     // Arrange - a complete request answered with 426, then half of a second one on the same connection
     const { hub, port } = await startHub()
     const socket = connect(port, '127.0.0.1')
+
     cleanups.push(() => {
       socket.destroy()
     })
+
     const closed = new Promise((resolve) => socket.once('close', resolve))
     const answered = new Promise((resolve) => socket.once('data', resolve))
     socket.write('GET / HTTP/1.1\r\nHost: localhost\r\n\r\nGET / HTTP/1.1\r\nHost: localhost\r\n')
@@ -474,10 +490,13 @@ describe('Bridge', () => {
     // Arrange
     const { bridge, port } = await startHubBridge()
     const commands: unknown[] = []
+
     await connectPlugin(port, 'file-1', (command) => {
       commands.push(command)
+
       return { ok: true, value: 'done', logs: [] }
     })
+
     const cancel = new AbortController()
     cancel.abort()
 
@@ -489,6 +508,7 @@ describe('Bridge', () => {
     expect(result.ok ? null : result.error.message).toBe(
       'The request was cancelled. The command was not sent to Figma.'
     )
+
     expect(commands).toStrictEqual([{ kind: 'run', code: 'known' }])
   })
 
@@ -506,6 +526,7 @@ describe('Bridge', () => {
       'Figma did not answer within 0.05 s, and Figma cannot stop a command that is still running. ' +
         'The command may have run: inspect the file before running it again.'
     )
+
     await expect.poll(() => hub.received).toHaveLength(2)
     const [request, cancel] = hub.received as { type: string; id: string }[]
     expect(cancel).toStrictEqual({ type: 'cancel', id: request?.id })
@@ -545,6 +566,7 @@ describe('Bridge', () => {
 
     // Assert
     expect(await closed).toBe(4003)
+
     expect(await pending).toStrictEqual({
       ok: false,
       error: {
@@ -564,14 +586,18 @@ describe('Bridge', () => {
     const result = await bridge.request(null, { kind: 'run', code: '' }, TIMEOUT_MS, UNCANCELLED)
 
     const lastError = `The process listening on port ${impostor.port} could not prove it knows the bridge token`
+
     const next =
       `The bridge retries every 1 s. If this persists, the program holding port ${impostor.port} is not a bridge ` +
       `hub with this session's token (an older agent session or another program); lsof -nP -iTCP:${impostor.port} ` +
       'names it. Running the Figma plugin does not fix this'
+
     expect(await bridge.status(UNCANCELLED)).toStrictEqual({ role: 'connecting', lastError, next, port: impostor.port })
+
     expect(result.ok ? null : result.error.message).toBe(
       `The bridge is not connected: ${lastError}. ${next}. The command was not sent to Figma.`
     )
+
     expect(JSON.stringify(impostor.hellos)).not.toContain(TOKEN)
   })
 
@@ -631,9 +657,11 @@ describe('Bridge startup', () => {
       role: 'unavailable',
       error: 'The bridge could not load its token: The token file is a symbolic link.',
     })
+
     expect(result.ok ? null : result.error.message).toBe(
       'The bridge could not load its token: The token file is a symbolic link.'
     )
+
     expect(silent.connections()).toBe(0)
   })
 
@@ -641,10 +669,13 @@ describe('Bridge startup', () => {
     // Arrange - a load the test settles
     let finish = (_token: string): void => undefined
     let loadSignal: AbortSignal | undefined
+
     const bridge = new Bridge((signal) => {
       loadSignal = signal
+
       return new Promise((resolve) => (finish = resolve))
     }, 0)
+
     void bridge.start()
     let isClosed = false
 
@@ -669,6 +700,7 @@ describe('Bridge startup', () => {
         new Promise<string>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason))),
       0
     )
+
     cleanups.push(() => bridge.close())
     void bridge.start()
 
@@ -680,6 +712,7 @@ describe('Bridge startup', () => {
       role: 'starting',
       next: 'The bridge is loading its token; try again in a moment',
     })
+
     expect(result.ok ? null : result.error.message).toBe(
       'The bridge is loading its token; try again in a moment. The command was not sent to Figma.'
     )
@@ -691,12 +724,14 @@ describe('Plugin contract', () => {
     const manifest = JSON.parse(readFileSync('plugin/manifest.json', 'utf8')) as {
       networkAccess: { devAllowedDomains: string[] }
     }
+
     const ui = readFileSync('plugin/ui.html', 'utf8')
 
     expect(manifest.networkAccess.devAllowedDomains).toEqual([
       `http://localhost:${BRIDGE_PORT}`,
       `ws://localhost:${BRIDGE_PORT}`,
     ])
+
     expect(ui).toContain(`const PORT = ${BRIDGE_PORT}`)
     expect(ui).toContain('const SERVER_URL = `ws://localhost:${PORT}`')
     expect(ui).toContain(`const HANDSHAKE_TIMEOUT_MS = ${HANDSHAKE_TIMEOUT_MS}`)

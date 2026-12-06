@@ -103,6 +103,7 @@ const IPV6_LOOPBACK = '::1'
 const listenOn = (server: Server, port: number, host: string): Promise<number> =>
   new Promise((resolve, reject) => {
     server.once('error', reject)
+
     server.listen(port, host, () => {
       server.off('error', reject)
       const address = server.address()
@@ -126,11 +127,13 @@ const closeServer = (server: Server): Promise<void> =>
 export class Hub {
   private readonly plugins = new Map<string, IPluginSession>()
   private readonly pending = new Map<string, IPending>()
+
   private readonly sockets = new WebSocketServer({
     noServer: true,
     maxPayload: MAX_MESSAGE_BYTES,
     verifyClient: (info: { req: IncomingMessage }) => isAllowedOrigin(info.req),
   })
+
   private readonly servers: Server[] = []
 
   constructor(private readonly token: string) {}
@@ -176,10 +179,12 @@ export class Hub {
 
     return new Promise((resolve) => {
       const cancel = (): void => this.settle(id, cancelled())
+
       const id = this.dispatch(plugin, command, timeoutMs, null, (result) => {
         signal.removeEventListener('abort', cancel)
         resolve(result)
       })
+
       signal.addEventListener('abort', cancel, { once: true })
     })
   }
@@ -200,6 +205,7 @@ export class Hub {
 
   private createServer(): Server {
     const server = createServer((_request, response) => response.writeHead(426).end())
+
     server.on('upgrade', (request, socket, head) =>
       this.sockets.handleUpgrade(request, socket, head, (client) => this.accept(client))
     )
@@ -262,6 +268,7 @@ export class Hub {
     const plugin = { session, socket, file, connectedAt: new Date() }
     this.plugins.set(session, plugin)
     send(socket, { type: 'registered', session })
+
     socket.on('message', (data) => {
       const message = parse(ResponseSchema, data)
 
@@ -275,6 +282,7 @@ export class Hub {
         this.settle(message.id, message.result)
       }
     })
+
     socket.on('close', () => this.dropPlugin(plugin, 'The Figma plugin disconnected before answering'))
   }
 
@@ -318,6 +326,7 @@ export class Hub {
 
       this.dispatch(plugin, message.command, message.timeoutMs, { socket, id: message.id }, reply)
     })
+
     socket.on('close', () => {
       for (const [id, waiting] of this.pending) {
         if (waiting.agent?.socket === socket) {
@@ -425,6 +434,7 @@ class RemoteAgent {
       // A reply to a wait that already expired or was cancelled is dropped.
       this.pending.get(message.id)?.(message)
     })
+
     socket.on('close', () => {
       for (const settle of this.pending.values()) {
         settle('closed')
@@ -451,17 +461,20 @@ class RemoteAgent {
         reason = 'The bridge closed while connecting to the hub'
         socket.terminate()
       }
+
       signal.addEventListener('abort', abort, { once: true })
 
       const deadline = setTimeout(() => {
         reason = `The process listening on port ${port} did not complete the handshake in time`
         socket.terminate()
       }, HANDSHAKE_TIMEOUT_MS)
+
       const onClose = (code: number, closeReason: Buffer): void => {
         clearTimeout(deadline)
         signal.removeEventListener('abort', abort)
         reject(new Error(reason ?? `The bridge hub closed the connection: ${code} ${closeReason.toString()}`))
       }
+
       const onMessage = (data: RawData): void => {
         if (hubNonce === null) {
           const challenge = parse(ChallengeSchema, data)
@@ -473,12 +486,14 @@ class RemoteAgent {
           }
 
           hubNonce = challenge.nonce
+
           send(socket, {
             type: 'hello',
             role: 'agent',
             nonce: clientNonce,
             proof: createProof(token, 'agent', hubNonce, clientNonce),
           })
+
           return
         }
 
@@ -564,6 +579,7 @@ class RemoteAgent {
         signal.removeEventListener('abort', cancel)
         resolve(outcome)
       }
+
       const cancel = (): void => settle('cancelled')
       const timer = setTimeout(() => settle('expired'), timeoutMs)
 
@@ -648,6 +664,7 @@ export class Bridge {
       lastError: null,
       next: 'The bridge is joining or starting the hub; try again in a moment',
     }
+
     await this.elect(token)
   }
 
