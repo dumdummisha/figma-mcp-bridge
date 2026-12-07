@@ -1,4 +1,11 @@
-import { loadServedSkills, MAX_LINE_BYTES, skillsDirectory, stamp, textResult } from '@dumdummisha/mcp-kit'
+import {
+  errorMessage,
+  loadServedSkills,
+  MAX_LINE_BYTES,
+  skillsDirectory,
+  stamp,
+  textResult,
+} from '@dumdummisha/mcp-kit'
 import { type CallToolResult, McpServer, type ServerContext } from '@modelcontextprotocol/server'
 import { type SkillCatalog } from '@modelcontextprotocol/server/ext/skills'
 import { z } from 'zod'
@@ -114,10 +121,17 @@ export const createServer = (
     fitted(
       () => 'The status is too large for one MCP response.',
       async (_arguments, ctx) => {
-        const [status, personalAccessToken] = await Promise.all([
-          bridge.status(ctx.mcpReq.signal),
-          reading.tokenStatus(ctx.mcpReq.signal),
-        ])
+        const tokenStatus = reading.tokenStatus(ctx.mcpReq.signal)
+        let status: Awaited<ReturnType<typeof bridge.status>>
+
+        // The token state does not depend on the hub, so a hub that fails to list its sessions does not hide it.
+        try {
+          status = await bridge.status(ctx.mcpReq.signal)
+        } catch (error) {
+          return textResult({ error: { message: errorMessage(error) }, personalAccessToken: await tokenStatus }, true)
+        }
+
+        const personalAccessToken = await tokenStatus
 
         // A token the bridge cannot use stops it for good; every bridge tool reports it, this one included.
         if (status.role === 'unavailable') {

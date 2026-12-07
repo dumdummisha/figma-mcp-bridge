@@ -183,7 +183,7 @@ describe('createServer', () => {
     })
   })
 
-  it('returns a rejected status as a plain-text error result', async () => {
+  it('returns a failed session listing as an error result that keeps the personal access token state', async () => {
     const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
 
     const client = await connect({
@@ -194,7 +194,10 @@ describe('createServer', () => {
     const result = await client.callTool({ name: 'figma_status', arguments: {} })
 
     expect(result.isError).toBe(true)
-    expect(result.content).toStrictEqual([{ type: 'text', text: 'The bridge hub did not list the sessions' }])
+    expect(parseText(result)).toStrictEqual({
+      error: { message: 'The bridge hub did not list the sessions' },
+      personalAccessToken: TOKEN_STATUS,
+    })
   })
 
   it('runs a script with the timeout in whole milliseconds and returns its value and logs', async () => {
