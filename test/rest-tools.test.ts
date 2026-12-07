@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 import { ToolError } from '@dumdummisha/mcp-kit'
-import { connectInMemory, createCliStubs, ECHO_CLAUDE, PNG_BYTES } from '@dumdummisha/mcp-kit/testing'
+import { connectInMemory, createCliStubs, PNG_BYTES } from '@dumdummisha/mcp-kit/testing'
 import { type Client } from '@modelcontextprotocol/client'
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
 
@@ -13,9 +13,25 @@ import { FigmaApi, verifyToken } from '../src/rest/api.js'
 import { cacheDirectory } from '../src/rest/config.js'
 import { FigmaFiles } from '../src/rest/files.js'
 import { createServer, loadGuide } from '../src/server.js'
-import { FILE_KEY, startFigmaStandIn } from './figma-stand-in.js'
+import { FILE_KEY, renderOf, startFigmaStandIn } from './figma-stand-in.js'
 
 const TOKEN = 'figd_example-token'
+
+// claude for describe: reads the one stream-json user message the vision call sends and answers with the node each
+// attached image carries (its trailing bytes, see renderOf), the nodes the legend names and the request.
+const DESCRIBING_CLAUDE = `let input = ''
+process.stdin.on('data', (chunk) => { input += chunk })
+process.stdin.on('end', () => {
+  const blocks = JSON.parse(input.trim()).message.content
+  const text = blocks.find((block) => block.type === 'text').text
+  const images = blocks
+    .filter((block) => block.type === 'image')
+    .map((block) => Buffer.from(block.source.data, 'base64').subarray(${PNG_BYTES.length}).toString())
+  const legend = [...text.matchAll(/\\(node ([^)]+)\\)/g)].map((match) => match[1])
+  const request = text.slice(text.indexOf('Request: ') + 'Request: '.length)
+  const result = 'images ' + images.join(',') + ' legend ' + legend.join(',') + ' asked ' + request
+  process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result }) + '\\n')
+})`
 const skills = await loadGuide()
 const cleanups: (() => Promise<void>)[] = []
 
@@ -90,7 +106,7 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
     // Act
     const result = await client.callTool({
       name: 'figma_render',
-      arguments: { file: FILE_KEY, parent: '1:1', size: '393x852', includeImages: true },
+      arguments: { file: FILE_KEY, parent: '1:1', size: '393x852', scale: 2, includeImages: true },
     })
 
     // Assert
@@ -98,23 +114,34 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
     const folder = join(cache, FILE_KEY, 'renders', 'onboarding-flow-1-1')
 
     expect(result.isError).not.toBe(true)
-    expect(imageCalls.map(({ query }) => query.ids?.split(',').length)).toStrictEqual([25, 5])
+    // The two batches go out in parallel, so they are compared by content, not by arrival.
+    const screens = (from: number, to: number): string =>
+      Array.from({ length: to - from + 1 }, (_, offset) => `2:${from + offset}`).join(',')
+
+    expect(imageCalls.map(({ query }) => [query.ids, query.scale]).toSorted()).toStrictEqual([
+      [screens(1, 25), '2'],
+      [screens(26, 30), '2'],
+    ])
     expect(imageCalls.every(({ token }) => token === TOKEN)).toBe(true)
     // Render downloads come from storage URLs, which never receive the token.
     expect(standIn.requests.filter(({ path }) => path.startsWith('/render/')).map(({ token }) => token)).toStrictEqual(
       Array.from({ length: 30 }, () => undefined)
     )
     expect(readdirSync(folder).slice(0, 2)).toStrictEqual(['01-screen-1-2-1.png', '02-screen-2-2-2.png'])
-    expect(textOf(result)).toContain(`Rendered 30/30 as png @1x → ${folder}`)
+    expect(textOf(result)).toContain(`Rendered 30/30 as png @2x → ${folder}`)
     expect(result.content.slice(1)).toStrictEqual(
-      Array.from({ length: 6 }, () => ({ type: 'image', data: PNG_BYTES.toString('base64'), mimeType: 'image/png' }))
+      ['2:1', '2:2', '2:3', '2:4', '2:5', '2:6'].map((id) => ({
+        type: 'image',
+        data: renderOf(id).toString('base64'),
+        mimeType: 'image/png',
+      }))
     )
   })
 
   it('should describe the renders with one vision call per ten images on the model the call names', async () => {
     // Arrange
     const stubs = createCliStubs(onTestFinished)
-    stubs.install('claude', ECHO_CLAUDE)
+    stubs.install('claude', DESCRIBING_CLAUDE)
     const { client } = await connectReader()
 
     // Act
@@ -129,11 +156,22 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
     })
 
     // Assert
+    const calls = stubs.calls('claude')
+
     expect(result.isError).not.toBe(true)
-    expect(stubs.calls('claude')).toHaveLength(2)
+    expect(result.content).toStrictEqual([{ type: 'text', text: expect.any(String) }])
+    expect(calls.map((args) => args[args.indexOf('--model') + 1])).toStrictEqual([
+      'claude-haiku-5-5',
+      'claude-haiku-5-5',
+    ])
     expect(textOf(result)).toContain('### Described by claude-haiku-5-5 (medium)')
-    expect(textOf(result)).toContain('#### Images 11-12')
-    expect(textOf(result)).toContain('Request: Which screen asks for a name?')
+    expect(textOf(result)).toContain(
+      '#### Images 1-10\n\nimages 2:1,2:2,2:3,2:4,2:5,2:6,2:7,2:8,2:9,2:10 legend 2:1,2:2,2:3,2:4,2:5,2:6,2:7,2:8,2:9,2:10 ' +
+        'asked Which screen asks for a name?'
+    )
+    expect(textOf(result)).toContain(
+      '#### Images 11-12\n\nimages 2:11,2:12 legend 2:11,2:12 asked Which screen asks for a name?'
+    )
   })
 
   it('should refuse describe without a model in a client that has no default, before asking Figma', async () => {

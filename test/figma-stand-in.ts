@@ -30,7 +30,11 @@ export interface IFigmaStandIn {
 export const FILE_KEY = 'AbCdEfGhIjKlMnOpQrStUv'
 export const FILE_NAME = 'Example Design File'
 
-// A section of `count` frames 393x852 laid out in rows of five, so reading order is row by row.
+// The PNG the stand-in renders for a node: a valid image whose trailing bytes name the node, so renders are told apart.
+export const renderOf = (id: string): Buffer => Buffer.concat([PNG_BYTES, Buffer.from(id)])
+
+// A section of `count` frames 393x852 laid out in rows of five, so reading order is row by row. Figma lists children in
+// z-order, so they come last frame first here, and only a reading-order sort puts them back.
 export const section = (id: string, count: number): IFigmaNode => ({
   id,
   name: 'Onboarding Flow',
@@ -41,7 +45,7 @@ export const section = (id: string, count: number): IFigmaNode => ({
     name: `Screen ${index + 1}`,
     type: 'FRAME',
     absoluteBoundingBox: { x: (index % 5) * 500, y: Math.floor(index / 5) * 1000, width: 393, height: 852 },
-  })),
+  })).toReversed(),
 })
 
 const PAGE: IFigmaNode = {
@@ -119,7 +123,8 @@ export const startFigmaStandIn = async (onCleanup: (cleanup: () => Promise<void>
     requests.push(recorded)
 
     if (url.pathname.startsWith('/render/')) {
-      response.writeHead(200, { 'content-type': 'image/png' }).end(PNG_BYTES)
+      const id = decodeURIComponent(url.pathname.slice('/render/'.length).replace(/\.png$/u, ''))
+      response.writeHead(200, { 'content-type': 'image/png' }).end(renderOf(id))
 
       return
     }
