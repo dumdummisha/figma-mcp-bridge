@@ -249,7 +249,8 @@ describe('Hub', () => {
       ok: false,
       error: {
         message:
-          'No Figma file is connected: run the Figma MCP Bridge plugin in the file (Plugins › Development). ' +
+          'No Figma file is connected: run the Figma MCP Bridge plugin in the file, in the Figma desktop app ' +
+          '(Plugins › Development). ' +
           'The command was not sent to Figma.',
       },
       logs: [],

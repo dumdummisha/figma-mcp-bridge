@@ -2,14 +2,25 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { MAX_LINE_BYTES } from '@dumdummisha/mcp-kit'
-import { connectInMemory } from '@dumdummisha/mcp-kit/testing'
+import { connectInMemory, toolNameProblem } from '@dumdummisha/mcp-kit/testing'
 import { type Client } from '@modelcontextprotocol/client'
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { Bridge, type BridgeStatus } from '../src/bridge.js'
 import { BRIDGE_PORT, type Command, type CommandResult } from '../src/protocol.js'
-import { createServer, loadGuide, SKILL_URI, SKILLS_DIRECTORY } from '../src/server.js'
+import { FigmaApi } from '../src/rest/api.js'
+import { FigmaFiles } from '../src/rest/files.js'
+import { type PersonalAccessTokenStatus } from '../src/rest/token.js'
+import { SERVER_INFO } from '../src/server-info.js'
+import {
+  BRIDGE_GUIDE_URI,
+  createServer,
+  type IReading,
+  loadGuide,
+  SKILLS_DIRECTORY,
+  WORKFLOW_GUIDE_URI,
+} from '../src/server.js'
 import { TOKEN_PATH } from '../src/token.js'
 
 interface IRecordedRequest {
@@ -18,9 +29,35 @@ interface IRecordedRequest {
   timeoutMs: number
 }
 
-// The guide as shipped, read once like the CLI does; the catalog is shared by every connection.
+// The guides as shipped, read once like the CLI does; the catalog is shared by every connection.
 const skills = await loadGuide()
-const GUIDE_TEXT = readFileSync(join(SKILLS_DIRECTORY, 'figma-bridge', 'SKILL.md'), 'utf8')
+const guideText = (name: string): string => readFileSync(join(SKILLS_DIRECTORY, name, 'SKILL.md'), 'utf8')
+const GUIDES = [
+  { uri: BRIDGE_GUIDE_URI, name: 'figma-bridge' },
+  { uri: WORKFLOW_GUIDE_URI, name: 'workflow-figma' },
+]
+
+// Where Claude Code cuts one skill description in its listing (write-skill, Description Rules).
+const MAX_DESCRIPTION_CHARACTERS = 1536
+
+const TOKEN_STATUS: PersonalAccessTokenStatus = {
+  file: '/home/user/.misha-figma/personal-access-token',
+  state: 'stored',
+}
+
+// The plugin tools' tests never reach the reader, so its API points at a port nothing serves.
+const READING: IReading = {
+  files: new FigmaFiles({
+    api: new FigmaApi({
+      baseUrl: 'http://127.0.0.1:9',
+      readToken: () => Promise.reject(new Error('not read in these tests')),
+      cacheDirectory: () => '/nonexistent',
+    }),
+    workingDirectory: '/nonexistent',
+    cacheDirectory: () => '/nonexistent',
+  }),
+  tokenStatus: () => Promise.resolve(TOKEN_STATUS),
+}
 
 const cleanups: (() => Promise<void>)[] = []
 
@@ -53,7 +90,7 @@ const connect = (
   sent: string[] = []
 ): Promise<Client> =>
   connectInMemory(
-    () => createServer(bridge, skills),
+    () => createServer(bridge, READING, skills),
     (cleanup) => cleanups.push(cleanup),
     { mode, sent }
   )
@@ -79,47 +116,62 @@ describe('createServer', () => {
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
     expect(client.getServerVersion()?.version).toBe(version)
     // 512 characters is this server's brevity target for instructions; the full guide is the skill they name.
+    expect(client.getServerVersion()?.name).toBe('misha-figma')
     expect(client.getInstructions()).toContain('figma_status')
-    expect(client.getInstructions()).toContain(SKILL_URI)
+    expect(client.getInstructions()).toContain(BRIDGE_GUIDE_URI)
+    expect(client.getInstructions()).toContain(WORKFLOW_GUIDE_URI)
     expect(client.getInstructions()?.length).toBeLessThanOrEqual(512)
 
     expect(tools.map((tool) => [tool.name, tool.annotations])).toStrictEqual([
       ['figma_status', { readOnlyHint: true, openWorldHint: false }],
       ['figma_run_script', { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }],
       ['figma_export_png', { readOnlyHint: true, openWorldHint: false }],
+      ['figma_outline', { readOnlyHint: true, openWorldHint: true }],
+      ['figma_inspect', { readOnlyHint: true, openWorldHint: true }],
+      ['figma_render', { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }],
     ])
+    expect(tools.map((tool) => toolNameProblem(SERVER_INFO.name, tool.name))).toStrictEqual(tools.map(() => undefined))
   })
 
-  it('serves the guide through the skills extension', async () => {
+  it('serves strictly loaded guides named after their folders, with descriptions inside the listing limit', () => {
+    expect(skills.entries.map((entry) => entry.frontmatter.name)).toStrictEqual(GUIDES.map((guide) => guide.name))
+
+    for (const entry of skills.entries) {
+      expect(entry.frontmatter.description.length).toBeLessThanOrEqual(MAX_DESCRIPTION_CHARACTERS)
+    }
+  })
+
+  it('serves the guides through the skills extension', async () => {
     const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
     const skillsClient = new SkillsClient(client)
 
     const listing = await skillsClient.list()
-    const [entry] = listing.skills
-    const guide = entry === undefined ? undefined : await skillsClient.read(entry)
+    const guides = await Promise.all(listing.skills.map((entry) => skillsClient.read(entry)))
 
     expect(skillsClient.supported).toBe(true)
-    expect(listing.skills.map((skill) => skill.uri)).toStrictEqual([SKILL_URI])
-    expect(guide).toMatchObject({ uri: SKILL_URI, text: GUIDE_TEXT, verified: true })
+    expect(listing.skills.map((skill) => skill.uri)).toStrictEqual(GUIDES.map((guide) => guide.uri))
+    expect(guides).toMatchObject(GUIDES.map(({ uri, name }) => ({ uri, text: guideText(name), verified: true })))
   })
 
-  it('lists the guide as a resource that resources/read returns whole', async () => {
+  it('lists the guides as resources that resources/read returns whole', async () => {
     const client = await connect(fakeBridge({ ok: true, value: null, logs: [] }).bridge)
 
     const { resources } = await client.listResources()
-    const { contents } = await client.readResource({ uri: SKILL_URI })
+    const contents = await Promise.all(GUIDES.map(({ uri }) => client.readResource({ uri })))
 
-    expect(resources).toStrictEqual([
-      {
-        uri: SKILL_URI,
-        name: 'figma-bridge',
-        description: skills.entries[0]?.frontmatter.description,
+    expect(resources).toStrictEqual(
+      GUIDES.map(({ uri, name }, index) => ({
+        uri,
+        name,
+        description: skills.entries[index]?.frontmatter.description,
         mimeType: 'text/markdown',
-        size: Buffer.byteLength(GUIDE_TEXT),
-      },
-    ])
+        size: Buffer.byteLength(guideText(name)),
+      }))
+    )
 
-    expect(contents).toStrictEqual([{ uri: SKILL_URI, mimeType: 'text/markdown', text: GUIDE_TEXT }])
+    expect(contents.map((result) => result.contents)).toStrictEqual(
+      GUIDES.map(({ uri, name }) => [{ uri, mimeType: 'text/markdown', text: guideText(name) }])
+    )
   })
 
   it('refuses a client that speaks only the 2025 handshake with the unsupported-protocol error', async () => {
@@ -245,14 +297,18 @@ describe('createServer', () => {
       },
     ],
     ['a hub with no files', { role: 'hub', port: BRIDGE_PORT, sessions: [], next: 'No Figma file is connected' }],
-  ])('reports the state of a bridge that is %s, with the token file', async ([, snapshot]) => {
+  ])('reports the state of a bridge that is %s, with both tokens', async ([, snapshot]) => {
     const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
     const client = await connect({ ...bridge, status: () => Promise.resolve(snapshot) })
 
     const result = await client.callTool({ name: 'figma_status', arguments: {} })
 
     expect(result.isError).toBe(false)
-    expect(parseText(result)).toStrictEqual({ ...snapshot, tokenFile: TOKEN_PATH })
+    expect(parseText(result)).toStrictEqual({
+      ...snapshot,
+      bridgeTokenFile: TOKEN_PATH,
+      personalAccessToken: TOKEN_STATUS,
+    })
   })
 
   it('returns a token error with its recovery from every tool, figma_status included', async () => {

@@ -1,7 +1,7 @@
 {
-  "name": "figma-mcp-bridge",
+  "name": "misha-figma",
   "version": "2.0.0",
-  "description": "MCP server that lets AI agents edit Figma files through a local development plugin, with no MCP call quota",
+  "description": "MCP server that reads Figma files through the REST API and edits them through a local development plugin, with no MCP call quota",
   "scripts": {
     "build": "mcp-kit-build && esbuild plugin/src/code.ts --bundle --target=es2017 --outfile=plugin/dist/code.js",
     "typecheck": "tsc -p tsconfig.json && tsc -p tsconfig.plugin.json",
@@ -45,7 +45,7 @@
   },
   "private": true,
   "bin": {
-    "figma-mcp-bridge": "dist/cli.js"
+    "misha-figma": "dist/cli.js"
   },
   "repository": {
     "type": "git",
@@ -53,5 +53,9 @@
   },
   "engines": {
     "node": ">=20"
-  }
+  },
+  "files": [
+    "dist",
+    "skills"
+  ]
 }

@@ -11,7 +11,7 @@ const TOKEN_BYTES = 32
 const TOKEN_FORMAT = /^[0-9a-f]{64}$/
 
 const recovery = (directory: string): string =>
-  `Stop every agent session that runs figma-mcp-bridge (each keeps the token it read), delete ${directory} to have ` +
+  `Stop every agent session that runs misha-figma (each keeps the token it read), delete ${directory} to have ` +
   'a new token created, then paste the new token into the Figma plugin.'
 
 // The token is created once and kept, because the plugin stores it in Figma after it is pasted in; a new token on

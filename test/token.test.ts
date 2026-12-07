@@ -62,7 +62,7 @@ describe('loadToken', () => {
 
     await expect(loadToken(directory, UNCANCELLED)).rejects.toThrow(
       `${join(directory, 'token')} is readable by other accounts, so what it holds may be exposed. Stop every agent ` +
-        `session that runs figma-mcp-bridge (each keeps the token it read), delete ${directory} to have a new token ` +
+        `session that runs misha-figma (each keeps the token it read), delete ${directory} to have a new token ` +
         'created, then paste the new token into the Figma plugin.'
     )
   })
