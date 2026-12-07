@@ -10,6 +10,9 @@ export const TOKEN_PATH = join(TOKEN_DIRECTORY, 'token')
 const TOKEN_BYTES = 32
 const TOKEN_FORMAT = /^[0-9a-f]{64}$/
 
+// Whether a value has the bridge token's shape, so a pasted bridge token is recognised wherever it does not belong.
+export const isBridgeTokenFormat = (value: string): boolean => TOKEN_FORMAT.test(value)
+
 const recovery = (directory: string): string =>
   `Stop every agent session that runs misha-figma (each keeps the token it read), delete ${directory} to have ` +
   'a new token created, then paste the new token into the Figma plugin.'
@@ -37,7 +40,7 @@ export const loadToken = async (directory: string, signal: AbortSignal): Promise
 
   const token = content.trim()
 
-  if (!TOKEN_FORMAT.test(token)) {
+  if (!isBridgeTokenFormat(token)) {
     throw new Error(`The token file ${path} does not hold a token this server created. ${recovery(directory)}`)
   }
 

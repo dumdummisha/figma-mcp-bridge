@@ -38,4 +38,4 @@ const serve = async (): Promise<void> => {
   void bridge.start()
 }
 
-await runCli({ serve, commands: { login: token.login } })
+await runCli({ serve, commands: { login: () => token.login() } })

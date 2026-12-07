@@ -1,6 +1,15 @@
-import { createKeySignIn, errorMessage, loginCommand, loginRequiredHint, ToolError } from '@dumdummisha/mcp-kit'
+import {
+  createKeySignIn,
+  errorMessage,
+  type IKeyInput,
+  type IKeyOutput,
+  loginCommand,
+  loginRequiredHint,
+  ToolError,
+} from '@dumdummisha/mcp-kit'
 
 import { SERVER_INFO } from '../server-info.js'
+import { isBridgeTokenFormat } from '../token.js'
 import { verifyToken } from './api.js'
 import { TOKEN_SCOPES_TEXT } from './config.js'
 
@@ -13,7 +22,19 @@ export type PersonalAccessTokenStatus =
 export interface IPersonalAccessToken {
   readonly read: (signal: AbortSignal) => Promise<string>
   readonly status: (signal: AbortSignal) => Promise<PersonalAccessTokenStatus>
-  readonly login: () => Promise<void>
+  readonly login: (input?: IKeyInput, output?: IKeyOutput) => Promise<void>
+}
+
+// Refuses a pasted value that cannot be a personal access token before anything is sent, naming what it is instead
+// and quoting none of it.
+const checkPasted = (key: string): void => {
+  if (isBridgeTokenFormat(key)) {
+    throw new Error(
+      'That is the bridge token (the one in ~/.figma-mcp-bridge/token, which belongs in the Figma plugin window), not ' +
+        "a Figma personal access token. Paste a personal access token from Figma's Settings > Security > Personal " +
+        'access tokens instead; nothing was sent or stored.'
+    )
+  }
 }
 
 // The reading tools' credential: a Figma personal access token in ~/.misha-figma/personal-access-token, stored by the
@@ -28,7 +49,11 @@ export const personalAccessToken = (apiBaseUrl: string): IPersonalAccessToken =>
       'Create a personal access token in Figma: Settings > Security > Personal access tokens, with the ' +
       `${TOKEN_SCOPES_TEXT} scopes. misha-figma's figma_outline, figma_inspect and figma_render use it; the bridge ` +
       'token the Figma plugin asks for is a different one.',
-    verify: (key) => verifyToken(apiBaseUrl, key),
+    verify: (key) => {
+      checkPasted(key)
+
+      return verifyToken(apiBaseUrl, key)
+    },
   })
 
   const missing =
@@ -62,5 +87,5 @@ export const personalAccessToken = (apiBaseUrl: string): IPersonalAccessToken =>
     }
   }
 
-  return { read, status, login: () => signIn.login() }
+  return { read, status, login: (input, output) => signIn.login(input, output) }
 }
