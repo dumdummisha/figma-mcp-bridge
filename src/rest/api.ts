@@ -140,9 +140,11 @@ export class FigmaApi {
   private readonly send = async (url: string, options: IRequestOptions, hasRetried: boolean): Promise<Response> => {
     const token = await this.options.readToken(options.signal)
 
+    // fetch keeps a custom header on a redirect to another origin, so a request carrying the token follows none.
+
     const response = await fetchWithDeadline(
       url,
-      { headers: { 'X-Figma-Token': token } },
+      { headers: { 'X-Figma-Token': token }, redirect: 'error' },
       { label: `Figma request for ${url}`, timeoutMs: REQUEST_TIMEOUT_MS, signal: options.signal },
       (fetched) => Promise.resolve(fetched)
     )
@@ -167,7 +169,7 @@ export const verifyToken = async (baseUrl: string, token: string): Promise<void>
   for (const path of [`/v1/files/${NO_FILE_KEY}/meta`, `/v1/files/${NO_FILE_KEY}?depth=1`]) {
     await fetchWithDeadline(
       new URL(path, baseUrl),
-      { headers: { 'X-Figma-Token': token } },
+      { headers: { 'X-Figma-Token': token }, redirect: 'error' },
       { label: 'Figma token check', timeoutMs: REQUEST_TIMEOUT_MS },
       async (response) => {
         if (response.status === 404) {

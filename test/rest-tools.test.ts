@@ -224,6 +224,25 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
   })
 })
 
+describe('[rest] Redirects - the token stays with Figma', () => {
+  it('should follow no redirect with the token, on a tool read or on the token check', async () => {
+    // Arrange - a redirect to another origin answers both requests
+    const { client, standIn } = await connectReader()
+    const elsewhere = await startFigmaStandIn((cleanup) => cleanups.push(cleanup))
+    const redirect = { status: 302, body: {}, headers: { location: `${elsewhere.baseUrl}/v1/files/${FILE_KEY}/nodes` } }
+    standIn.queue.push(redirect, redirect)
+
+    // Act
+    const read = await client.callTool({ name: 'figma_inspect', arguments: { file: FILE_KEY, node: '2:1' } })
+    const check = verifyToken(standIn.baseUrl, TOKEN)
+
+    // Assert
+    expect(read.isError).toBe(true)
+    await expect(check).rejects.toMatchObject({ code: 'CONNECTION_ERROR' })
+    expect(elsewhere.requests).toStrictEqual([])
+  })
+})
+
 describe('[rest] Token check - verifyToken', () => {
   it.for<[string, { status: number; body: unknown }[], string | null, number]>([
     ['should accept a token Figma lets read file metadata and content', [], null, 2],
