@@ -1,6 +1,7 @@
 // Drives the built CLI over real stdio from a staged copy of what package.json files lists (dist/ and skills/), with no
 // sources and no node_modules. Run it with `pnpm test:smoke`, which builds dist/cli.js first.
 import { type ChildProcessByStdio } from 'node:child_process'
+import { existsSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { networkInterfaces } from 'node:os'
@@ -74,6 +75,20 @@ const startCli = async () => {
 }
 
 // CI leaves the fixed bridge port free and must run this suite; on a desktop an agent session may hold the port.
+// The staged copy is what a user installs, so the plugin they import into Figma has to be in it, whole.
+describe('staged package', () => {
+  it('ships the Figma plugin: its manifest and the two files it names', async () => {
+    // Arrange
+    const plugin = join(staged, 'plugin')
+
+    // Act
+    const manifest = JSON.parse(await readFile(join(plugin, 'manifest.json'), 'utf8')) as { main: string; ui: string }
+
+    // Assert
+    expect([manifest.main, manifest.ui].map((file) => existsSync(join(plugin, file)))).toStrictEqual([true, true])
+  })
+})
+
 describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI over stdio', () => {
   // The budget is the clients' shutdown window, counted from their signal or EOF. An oversized line is detected only
   // once enough of it has arrived, a moment the test cannot observe, so that case asserts the exit and the port only.

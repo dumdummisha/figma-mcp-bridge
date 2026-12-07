@@ -56,6 +56,9 @@
   },
   "files": [
     "dist",
-    "skills"
+    "skills",
+    "plugin/manifest.json",
+    "plugin/ui.html",
+    "plugin/dist/code.js"
   ]
 }
