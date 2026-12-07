@@ -25,9 +25,20 @@ export interface IPersonalAccessToken {
   readonly login: (input?: IKeyInput, output?: IKeyOutput) => Promise<void>
 }
 
+// Whitespace and control characters, which no token holds and no HTTP header value may carry; fetch's refusal of such
+// a header quotes the value.
+const NOT_IN_A_TOKEN = /[\s\p{Cc}]/u
+
 // Refuses a pasted value that cannot be a personal access token before anything is sent, naming what it is instead
 // and quoting none of it.
 const checkPasted = (key: string): void => {
+  if (NOT_IN_A_TOKEN.test(key)) {
+    throw new Error(
+      'The pasted value holds a space, a line break or another control character, so it is not a Figma personal ' +
+        'access token. Copy the token again and paste only the token; nothing was sent or stored.'
+    )
+  }
+
   if (isBridgeTokenFormat(key)) {
     throw new Error(
       'That is the bridge token (the one in ~/.figma-mcp-bridge/token, which belongs in the Figma plugin window), not ' +

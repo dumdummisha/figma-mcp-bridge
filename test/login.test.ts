@@ -53,4 +53,18 @@ describe('[rest] Login - what it refuses', () => {
     expect(requests).toStrictEqual([])
     expect(stored).toBe(false)
   })
+
+  it('should refuse a pasted value with a line break inside, without sending, storing or quoting it', async () => {
+    // Arrange
+    const pasted = 'figd_synthetic-first-half\nsynthetic-second-half'
+
+    // Act
+    const { outcome, printed, requests, stored } = await login(pasted)
+
+    // Assert
+    expect(outcome).toMatch(/^The pasted value holds a space, a line break or another control character/u)
+    expect(`${outcome}${printed}`).not.toContain('synthetic')
+    expect(requests).toStrictEqual([])
+    expect(stored).toBe(false)
+  })
 })
