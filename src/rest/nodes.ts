@@ -49,13 +49,19 @@ export const sizeLabel = (node: IFigmaNode): string => {
   return `${Math.round(box.width)}×${Math.round(box.height)}`
 }
 
-// Groups in first-seen order, like Map.groupBy, which the Node 20 floor does not have.
+// Groups in first-seen order like Map.groupBy, one array per key that each member is pushed onto.
 export const groupBy = <TItem>(items: TItem[], key: (item: TItem) => string): Map<string, TItem[]> => {
   const groups = new Map<string, TItem[]>()
 
   for (const item of items) {
     const label = key(item)
-    groups.set(label, [...(groups.get(label) ?? []), item])
+    const members = groups.get(label)
+
+    if (members === undefined) {
+      groups.set(label, [item])
+    } else {
+      members.push(item)
+    }
   }
 
   return groups
