@@ -32,6 +32,7 @@ interface IRecordedRequest {
 // The guides as shipped, read once like the CLI does; the catalog is shared by every connection.
 const skills = await loadGuide()
 const guideText = (name: string): string => readFileSync(join(SKILLS_DIRECTORY, name, 'SKILL.md'), 'utf8')
+
 const GUIDES = [
   { uri: BRIDGE_GUIDE_URI, name: 'figma-bridge' },
   { uri: WORKFLOW_GUIDE_URI, name: 'workflow-figma' },
@@ -130,6 +131,7 @@ describe('createServer', () => {
       ['figma_inspect', { readOnlyHint: true, openWorldHint: true }],
       ['figma_render', { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }],
     ])
+
     expect(tools.map((tool) => toolNameProblem(SERVER_INFO.name, tool.name))).toStrictEqual(tools.map(() => undefined))
   })
 
@@ -194,6 +196,7 @@ describe('createServer', () => {
     const result = await client.callTool({ name: 'figma_status', arguments: {} })
 
     expect(result.isError).toBe(true)
+
     expect(parseText(result)).toStrictEqual({
       error: { message: 'The bridge hub did not list the sessions' },
       personalAccessToken: TOKEN_STATUS,
@@ -307,6 +310,7 @@ describe('createServer', () => {
     const result = await client.callTool({ name: 'figma_status', arguments: {} })
 
     expect(result.isError).toBe(false)
+
     expect(parseText(result)).toStrictEqual({
       ...snapshot,
       bridgeTokenFile: TOKEN_PATH,

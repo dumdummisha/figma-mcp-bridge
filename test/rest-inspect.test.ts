@@ -84,10 +84,12 @@ describe('[rest] Inspect - formatInspect', () => {
 
     expect(lines).toContain('root: fill linear-gradient(180deg, #FFFFFF 0%, #333366 100%)')
     expect(lines).toContain('type: Inter 600 32/32 ls -1.28 "Heading/heading-02" ×1 · Roboto Mono 500 16/16 UPPER ×1')
+
     expect(lines).toContain(
       '- TEXT "Create your account" 1:2 290×32 @52,142 · Inter 600 32/32 ls -1.28 "Heading/heading-02" ' +
         '#333366 "Colors/Ink"'
     )
+
     expect(lines).toContain(
       '- INSTANCE Button {Type=Primary, Size=L} 1:3 361×56 @16,487 · fill #333366 · radius 100 · ' +
         'text "Continue" Roboto Mono 500 16/16 UPPER #FFFFFF'

@@ -49,6 +49,7 @@ describe('[rest] Target - resolveTarget', () => {
   it('should resolve an alias and let an explicit node override the aliased URL node-id', async () => {
     // Arrange
     const project = join(directory, 'aliased')
+
     writeAliases(
       project,
       JSON.stringify({ files: { main: 'https://www.figma.com/design/ZyXwVuTsRqPoNmLkJiHgFe/Main?node-id=1-2' } })

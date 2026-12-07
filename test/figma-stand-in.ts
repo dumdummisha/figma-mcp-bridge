@@ -90,6 +90,7 @@ export const startFigmaStandIn = async (onCleanup: (cleanup: () => Promise<void>
       }
 
       const ids = (query.ids ?? '').split(',')
+
       const nodes = Object.fromEntries(
         ids.map((id) => [id, ((node) => (node ? entryOf(node) : null))(findNode(PAGE, id))])
       )
@@ -137,6 +138,7 @@ export const startFigmaStandIn = async (onCleanup: (cleanup: () => Promise<void>
 
   const server = createServer(answer)
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+
   // fetch keeps its connections alive, so they are closed first or close would wait for them.
   onCleanup(
     () =>
@@ -145,6 +147,7 @@ export const startFigmaStandIn = async (onCleanup: (cleanup: () => Promise<void>
         server.close(() => resolve())
       })
   )
+
   baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
 
   return { baseUrl, requests, queue }

@@ -32,6 +32,7 @@ process.stdin.on('end', () => {
   const result = 'images ' + images.join(',') + ' legend ' + legend.join(',') + ' asked ' + request
   process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result }) + '\\n')
 })`
+
 const skills = await loadGuide()
 const cleanups: (() => Promise<void>)[] = []
 
@@ -92,10 +93,12 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
     expect(first.isError).not.toBe(true)
     expect(textOf(first)).toContain('0:1 "Designs" · 1 sections')
     expect(textOf(second)).toBe(textOf(first))
+
     expect(standIn.requests.map(({ path, token }) => [path, token]).toSorted()).toStrictEqual([
       [`/v1/files/${FILE_KEY}`, TOKEN],
       [`/v1/files/${FILE_KEY}/meta`, TOKEN],
     ])
+
     expect(readdirSync(join(cache, FILE_KEY, 'api'))).toHaveLength(2)
   })
 
@@ -122,13 +125,17 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
       [screens(1, 25), '2'],
       [screens(26, 30), '2'],
     ])
+
     expect(imageCalls.every(({ token }) => token === TOKEN)).toBe(true)
+
     // Render downloads come from storage URLs, which never receive the token.
     expect(standIn.requests.filter(({ path }) => path.startsWith('/render/')).map(({ token }) => token)).toStrictEqual(
       Array.from({ length: 30 }, () => undefined)
     )
+
     expect(readdirSync(folder).slice(0, 2)).toStrictEqual(['01-screen-1-2-1.png', '02-screen-2-2-2.png'])
     expect(textOf(result)).toContain(`Rendered 30/30 as png @2x → ${folder}`)
+
     expect(result.content.slice(1)).toStrictEqual(
       ['2:1', '2:2', '2:3', '2:4', '2:5', '2:6'].map((id) => ({
         type: 'image',
@@ -160,15 +167,19 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
 
     expect(result.isError).not.toBe(true)
     expect(result.content).toStrictEqual([{ type: 'text', text: expect.any(String) }])
+
     expect(calls.map((args) => args[args.indexOf('--model') + 1])).toStrictEqual([
       'claude-haiku-5-5',
       'claude-haiku-5-5',
     ])
+
     expect(textOf(result)).toContain('### Described by claude-haiku-5-5 (medium)')
+
     expect(textOf(result)).toContain(
       '#### Images 1-10\n\nimages 2:1,2:2,2:3,2:4,2:5,2:6,2:7,2:8,2:9,2:10 legend 2:1,2:2,2:3,2:4,2:5,2:6,2:7,2:8,2:9,2:10 ' +
         'asked Which screen asks for a name?'
     )
+
     expect(textOf(result)).toContain(
       '#### Images 11-12\n\nimages 2:11,2:12 legend 2:11,2:12 asked Which screen asks for a name?'
     )
@@ -200,6 +211,7 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
       'figma_outline, figma_inspect and figma_render need a Figma personal access token',
       'AUTH_MISSING'
     )
+
     const { client, standIn } = await connectReader(() => Promise.reject(missing))
 
     // Act
@@ -232,6 +244,7 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
   it('should sit out a short Retry-After once and then answer', async () => {
     // Arrange
     const { client, standIn } = await connectReader()
+
     standIn.queue.push({
       status: 429,
       body: { status: 429, err: 'Rate limit exceeded' },
@@ -244,6 +257,7 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
     // Assert
     expect(result.isError).not.toBe(true)
     expect(textOf(result)).toContain('## Screen 1 (FRAME 2:1) 393×852')
+
     expect(standIn.requests.map(({ path }) => path)).toStrictEqual([
       `/v1/files/${FILE_KEY}/nodes`,
       `/v1/files/${FILE_KEY}/nodes`,

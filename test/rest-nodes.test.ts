@@ -22,12 +22,14 @@ describe('[rest] Nodes - groupBy', () => {
 
     // Assert
     expect([...groups.keys()]).toStrictEqual(['TEXT', 'FRAME'])
+
     expect(
       groups
         .get('TEXT')
         ?.map((item) => item.index)
         .slice(0, 2)
     ).toStrictEqual([0, 1000])
+
     expect(groups.get('FRAME')).toHaveLength(MEMBERS - MEMBERS / 1000)
     expect(elapsed).toBeLessThan(LINEAR_BUDGET_MS)
   })

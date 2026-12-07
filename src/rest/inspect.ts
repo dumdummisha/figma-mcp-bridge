@@ -184,6 +184,7 @@ const styleName = (context: IInspectContext, node: IFigmaNode, keys: string[]): 
   for (const key of keys) {
     const styleId = node.styles?.[key]
     const name = styleId === undefined ? undefined : context.entry.styles[styleId]?.name
+
     if (name !== undefined) {
       return name
     }
@@ -194,6 +195,7 @@ const styleName = (context: IInspectContext, node: IFigmaNode, keys: string[]): 
 
 const describeLayout = (node: IFigmaNode): string | null => {
   const direction = node.layoutMode === undefined ? undefined : LAYOUT_DIRECTIONS[node.layoutMode]
+
   if (direction === undefined) {
     return null
   }
@@ -212,6 +214,7 @@ const describeLayout = (node: IFigmaNode): string | null => {
 
 const describeRadius = (node: IFigmaNode): string | null => {
   const corners = node.rectangleCornerRadii
+
   if (corners !== undefined && new Set(corners).size > 1) {
     return `radius ${corners.map(round).join('/')}`
   }
@@ -221,6 +224,7 @@ const describeRadius = (node: IFigmaNode): string | null => {
 
 const describeBorder = (context: IInspectContext, node: IFigmaNode): string | null => {
   const paint = describePaints(context, node.strokes, styleName(context, node, ['stroke', 'strokes']))
+
   if (paint === null || node.strokeWeight === undefined || node.strokeWeight === 0) {
     return null
   }
@@ -251,6 +255,7 @@ const walkNode = (context: IInspectContext, node: IFigmaNode, indent: number): v
   }
 
   const visuals = [...describeBoxVisuals(context, node), ...describeInteractions(node)]
+
   if (visuals.length === 0 && visibleChildren(node).length > 0) {
     walkChildren(context, node, indent)
     return
@@ -264,6 +269,7 @@ const walkNode = (context: IInspectContext, node: IFigmaNode, indent: number): v
 
 const emit = (context: IInspectContext, indent: number, signature: string, text: string): void => {
   const { last } = context
+
   if (last?.indent === indent && last.signature === signature) {
     last.count += 1
     context.lines[context.lines.length - 1] = `${last.text} ×${last.count}`
@@ -301,6 +307,7 @@ const describePaint = (paint: IFigmaPaint): string | null => {
     .join(', ')
 
   const gradientFunction = GRADIENT_FUNCTIONS[paint.type]
+
   if (gradientFunction !== undefined) {
     return `${gradientFunction}(${stops})`
   }
@@ -327,6 +334,7 @@ const describePadding = (node: IFigmaNode): string | null => {
   const padding = [node.paddingTop, node.paddingRight, node.paddingBottom, node.paddingLeft].map((value) =>
     round(value ?? 0)
   )
+
   if (padding.every((value) => value === 0)) {
     return null
   }
@@ -388,6 +396,7 @@ const describeInteractions = (node: IFigmaNode): string[] =>
 
 const placement = (context: IInspectContext, node: IFigmaNode): string => {
   const box = node.absoluteBoundingBox
+
   if (!box) {
     return node.id
   }
@@ -410,6 +419,7 @@ const toHex = (color: IFigmaColor, opacity: number): string => {
 // so a top-to-bottom gradient is 180deg.
 const gradientAngle = (paint: IFigmaPaint): number => {
   const [start, end] = paint.gradientHandlePositions ?? []
+
   if (start === undefined || end === undefined) {
     return HALF_TURN_DEGREES
   }
@@ -421,6 +431,7 @@ const gradientAngle = (paint: IFigmaPaint): number => {
 
 const record = (tokens: Map<string, ITokenUsage>, key: string, tokenStyleName: string | null): void => {
   const usage = tokens.get(key)
+
   if (usage === undefined) {
     tokens.set(key, { count: 1, styleName: tokenStyleName })
     return
@@ -435,6 +446,7 @@ const describeText = (context: IInspectContext, node: IFigmaNode): string => {
 
   const typeStyleName = styleName(context, node, ['text'])
   record(context.typeStyles, typeStyle, typeStyleName)
+
   if (node.style?.fontFamily !== undefined) {
     context.fonts.add(node.style.fontFamily)
   }
@@ -452,6 +464,7 @@ const describeText = (context: IInspectContext, node: IFigmaNode): string => {
 
 const instanceLabel = (context: IInspectContext, node: IFigmaNode): string => {
   const component = node.componentId === undefined ? undefined : context.entry.components[node.componentId]
+
   if (component === undefined) {
     return `"${node.name}"`
   }
@@ -473,6 +486,7 @@ const instanceLabel = (context: IInspectContext, node: IFigmaNode): string => {
 const describeInstanceTexts = (context: IInspectContext, node: IFigmaNode): string[] => {
   const texts = collectTexts(node)
   const [first] = texts
+
   if (texts.length > INSPECT_INSTANCE_TEXT_SAMPLES && first !== undefined) {
     return [`${texts.length} texts, first ${quotePreview(first.characters ?? '', INSPECT_TEXT_PREVIEW_CHARS)}`]
   }

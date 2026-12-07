@@ -137,6 +137,7 @@ export const formatSearch = ({ target, fileName, scope, query, depth, matches }:
 export const formatRender = (summary: IRenderSummary, attachedCount: number): string => {
   const rendered = summary.nodes.filter((node) => node.path !== null)
   const failed = summary.nodes.filter((node) => node.error !== null)
+
   const md = MarkdownBuilder.create().text(
     `Rendered ${rendered.length}/${summary.nodes.length} as ${summary.format} @${summary.scale}x → ${summary.directory}`
   )
@@ -172,6 +173,7 @@ export const formatRender = (summary: IRenderSummary, attachedCount: number): st
 
 const countChildren = (node: IFigmaNode): string => {
   const children = node.children ?? []
+
   if (children.length === 0) {
     return 'empty'
   }
@@ -220,6 +222,7 @@ const outlineChildren = (node: IFigmaNode, level: number, input: IOutlineView): 
 const outlineFrames = (frames: IFigmaNode[], pad: string): string[] =>
   [...groupBy(frames, sizeLabel)].flatMap(([size, members]) => {
     const [first] = members
+
     if (members.length === 1 && first !== undefined) {
       return [`${pad}- ${first.type} ${first.id} "${first.name}" ${size}`]
     }

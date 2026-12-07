@@ -113,6 +113,7 @@ describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI 
 
     // Assert
     expect(client.getNegotiatedProtocolVersion()).toBe('2026-07-28')
+
     expect(tools.map((tool) => tool.name)).toStrictEqual([
       'figma_status',
       'figma_run_script',
@@ -121,6 +122,7 @@ describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI 
       'figma_inspect',
       'figma_render',
     ])
+
     expect(exit).toStrictEqual([0, null])
 
     if (isTimed) {
@@ -162,11 +164,14 @@ describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI 
         next: expect.stringMatching(/dist\/cli\.js login$/u),
       },
     })
+
     expect(outline.isError).toBe(true)
     expect(error.code).toBe('AUTH_MISSING')
+
     expect(error.message).toMatch(
       /^figma_outline, figma_inspect and figma_render need a Figma personal access token, and none is stored\. .*do not use the Figma desktop app or the bridge token\. STOP/u
     )
+
     expect(error.message).toContain('dist/cli.js login')
   })
 })
