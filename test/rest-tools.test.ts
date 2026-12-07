@@ -247,31 +247,45 @@ describe('[rest] Redirects - the token stays with Figma', () => {
   })
 })
 
+// The two probes, in the order the check sends them: a file that does not exist, its metadata, then its content.
+const NO_FILE = '0000000000000000000000'
+const METADATA_PROBE = { path: `/v1/files/${NO_FILE}/meta`, query: {}, token: TOKEN }
+const CONTENT_PROBE = { path: `/v1/files/${NO_FILE}`, query: { depth: '1' }, token: TOKEN }
+const NOT_FOUND = { status: 404, body: { status: 404, err: 'Not found' } }
+
 describe('[rest] Token check - verifyToken', () => {
-  it.for<[string, { status: number; body: unknown }[], string | null, number]>([
-    ['should accept a token Figma lets read file metadata and content', [], null, 2],
+  it.for<[string, { status: number; body: unknown }[], string | null, (typeof METADATA_PROBE)[]]>([
+    [
+      'should accept a token Figma lets read file metadata and content',
+      [NOT_FOUND, NOT_FOUND],
+      null,
+      [METADATA_PROBE, CONTENT_PROBE],
+    ],
     [
       'should refuse a token Figma does not know',
       [{ status: 401, body: { status: 401, err: 'Invalid token' } }],
       'AUTH_INVALID',
-      1,
+      [METADATA_PROBE],
+    ],
+    [
+      'should refuse a token without the file metadata scope',
+      [{ status: 403, body: { error: true, status: 403, message: 'Invalid scope: ["file_metadata:read"]' } }],
+      'AUTH_INVALID',
+      [METADATA_PROBE],
     ],
     [
       'should refuse a token without the file content scope',
-      [
-        { status: 404, body: { status: 404, err: 'Not found' } },
-        { status: 403, body: { error: true, status: 403, message: 'Invalid scope: ["file_content:read"]' } },
-      ],
+      [NOT_FOUND, { status: 403, body: { error: true, status: 403, message: 'Invalid scope: ["file_content:read"]' } }],
       'AUTH_INVALID',
-      2,
+      [METADATA_PROBE, CONTENT_PROBE],
     ],
     [
       'should report a rate limit, not a bad token',
       [{ status: 429, body: { status: 429, err: 'Rate limit exceeded' } }],
       'RATE_LIMITED',
-      1,
+      [METADATA_PROBE],
     ],
-  ])('%s', async ([, responses, code, requestCount]) => {
+  ])('%s', async ([, responses, code, expectedRequests]) => {
     // Arrange
     const standIn = await startFigmaStandIn((cleanup) => cleanups.push(cleanup))
     standIn.queue.push(...responses)
@@ -286,7 +300,7 @@ describe('[rest] Token check - verifyToken', () => {
       await expect(checking).rejects.toMatchObject({ code })
     }
 
-    expect(standIn.requests.map(({ token }) => token)).toStrictEqual(Array.from({ length: requestCount }, () => TOKEN))
+    expect(standIn.requests).toStrictEqual(expectedRequests)
   })
 })
 
