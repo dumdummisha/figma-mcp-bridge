@@ -210,7 +210,7 @@ export const RenderInputSchema = z.object({
     .string()
     .optional()
     .describe('Section or page id: render each of its frames, one image per screen, in reading order.'),
-  size: z.string().optional().describe('With parent: keep only frames of this size, e.g. 393x852.'),
+  size: z.string().optional().describe('With parent: keep only frames of this size, e.g. 390x844.'),
   format: z.enum(RENDER_FORMATS).optional().describe(`Default ${RENDER_DEFAULT_FORMAT}.`),
   // 0.01 to 4 is the scale range Figma's image endpoint accepts.
   scale: z

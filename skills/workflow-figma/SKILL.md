@@ -34,12 +34,12 @@ Three tools read Figma through its REST API with a personal access token. They a
 ## Inputs every tool accepts
 
 - `file`: the Figma URL exactly as the user pasted it, a bare file key, or an alias. The URL's `node-id` is used as the node when no `node` is passed. After the first call, reuse the short ref the output prints (`file=main` or the key).
-- `node`: an id in either form, `23930-102839` (URL form) or `23930:102839` (API form). Instance-internal ids such as `I23930:109626;6747:5892` are valid too.
+- `node`: an id in either form, `1234-5678` (URL form) or `1234:5678` (API form). Instance-internal ids such as `I1234:5690;210:37` are valid too.
 
 ## Call order
 
 1. `figma_outline` with the URL. Without a node-id it gives the file overview (folder, last editor, pages with their child counts). With one it lists that node's children.
-2. Drill down with `figma_outline node=<section id>` until the output shows screens. Screens are grouped by size (`FRAME 393×852 ×16`) with an `ids:` line; singletons of odd sizes are usually headers, banners or legends. Quoted `notes:` are designer annotations and often carry specs (timings, "animation will change").
+2. Drill down with `figma_outline node=<section id>` until the output shows screens. Screens are grouped by size (`FRAME 390×844 ×12`) with an `ids:` line; singletons of odd sizes are usually headers, banners or legends. Quoted `notes:` are designer annotations and often carry specs (timings, "copy to be confirmed").
 3. Then either `figma_inspect node=<screen id>` for the spec, or `figma_render` for images.
 
 Each result ends with a `next:` line; follow it.
@@ -50,15 +50,15 @@ When the user describes a screen instead of linking it, skip the drilling: `figm
 
 **Project overview.** `figma_outline file=<url without node-id>`. For a single page, `figma_outline file=<url>` when the link points at a page.
 
-**Export a flow, one image per screen.** Outline the section, read the size of the screen group, then `figma_render file=<ref> parent=<section id> size=393x852 scale=2`. Files are named `NN-name-id.png` in canvas reading order in one folder; the output ends with the `open "<folder>"` command to hand the user. Scale 2 is for human review; scale 1 is enough for you.
+**Export a flow, one image per screen.** Outline the section, read the size of the screen group, then `figma_render file=<ref> parent=<section id> size=390x844 scale=2`. Files are named `NN-name-id.png` in canvas reading order in one folder; the output ends with the `open "<folder>"` command to hand the user. Scale 2 is for human review; scale 1 is enough for you.
 
-**Find the screen that shows some copy.** `figma_outline file=<ref> node=<page id> query="call you" depth=8`. Search walks names and text down to `depth` (default 4, max 8). Searching without a node only covers pages, sections and top-level frames.
+**Find the screen that shows some copy.** `figma_outline file=<ref> node=<page id> query="reset password" depth=8`. Search walks names and text down to `depth` (default 4, max 8). Searching without a node only covers pages, sections and top-level frames.
 
-**Spec a screen for implementation.** `figma_inspect file=<ref> node=<screen id>`. Read the tokens header first: colors and type styles with their Figma style names and usage counts, plus the font families. Then the elements in reading order, each with position `@x,y` relative to the screen, text, CSS-ready values (hex, `linear-gradient(180deg, ...)`, `flex column gap 16 pad 16/24/40/24`, `radius 100`, `shadow x y blur #hex`) and prototype links (`→ navigate 123:456`, `→ change to 4048:242`).
+**Spec a screen for implementation.** `figma_inspect file=<ref> node=<screen id>`. Read the tokens header first: colors and type styles with their Figma style names and usage counts, plus the font families. Then the elements in reading order, each with position `@x,y` relative to the screen, text, CSS-ready values (hex, `linear-gradient(180deg, ...)`, `flex column gap 12 pad 20/16/32/16`, `radius 8`, `shadow x y blur #hex`) and prototype links (`→ navigate 123:456`, `→ change to 45:678`).
 
-**Open a component.** Instances collapse to one line: component set and variant (`Button {Type=Primary, Size=L}`), own fill and radius, and up to three labels with their styles. Pass `expand=<instance id>` to walk inside one. An instance with more texts than that (a keyboard, a list) shows only a count.
+**Open a component.** Instances collapse to one line: component set and variant (`Chip {State=Selected, Size=M}`), own fill and radius, and up to three labels with their styles. Pass `expand=<instance id>` to walk inside one. An instance with more texts than that (a keyboard, a list) shows only a count.
 
-**Quick visual overview of a flow.** `figma_render file=<ref> nodes=<ids line> describe="<question>"`. A cheap vision model (by default `claude-haiku-5-5` in Claude Code and `openai/gpt-6-astra` in OpenCode, at `medium` effort; other clients pass `describeModel`) answers in text and refers to screens by node id; no image reaches your context. Batches of ten run in parallel, so a 17-screen flow comes back as two separately written parts.
+**Quick visual overview of a flow.** `figma_render file=<ref> nodes=<ids line> describe="<question>"`. A cheap vision model (by default `claude-haiku-5-5` in Claude Code and `openai/gpt-6-astra` in OpenCode, at `medium` effort; other clients pass `describeModel`) answers in text and refers to screens by node id; no image reaches your context. Batches of ten run in parallel, so a 14-screen flow comes back as two separately written parts.
 
 **Look at a screen yourself.** `figma_render ... includeImages=true` attaches up to six images to the result. In Claude Code you can also open any rendered path with Read. Do this when the user asks you to look, when visual fidelity matters, or when comparing against a build.
 
@@ -78,9 +78,9 @@ Never take a hex value, font or piece of copy from a vision answer when inspect 
 
 - Figma returns children in z-order; the tools re-sort them into canvas reading order (rows top to bottom, each row left to right).
 - Sections mix screens with annotations: arrows (VECTOR, counted as "not listed"), TEXT notes, and header or legend instances of odd sizes. Group by size to find the screens.
-- UI states are usually separate frames with the same name (an empty and a filled "Name" screen). Inspect both when states matter.
+- UI states are usually separate frames with the same name (an empty and a filled "Address" screen). Inspect both when states matter.
 - Hidden layers are skipped everywhere. `includeHidden=true` on outline lists them with the unnamed shapes.
-- Layer names are the designer's and can mislead (a text layer named `34` holding "Mariam"); trust `characters` over names.
+- Layer names are the designer's and can mislead (a text layer named `12` holding "Jordan"); trust `characters` over names.
 
 ## Errors and limits
 
