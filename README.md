@@ -104,7 +104,7 @@ From Figma:
 From the bridge:
 
 - A WebSocket message, a command or its result, is capped at 100 MiB (the `ws` library's default, `MAX_MESSAGE_BYTES` in `src/protocol.ts`). The plugin refuses to send a larger result and says whether the command finished.
-- Each MCP response must fit in one stdio line of the MCP SDK client (its 10 MiB read buffer less a 64 KiB reserve, `MAX_LINE_BYTES` in `src/server.ts`). A larger one comes back as an error that says what to do instead, such as exporting at a smaller scale or returning less.
+- Each MCP response must fit in one stdio line of the MCP SDK client (its 10 MiB read buffer less a 64 KiB reserve, `MAX_LINE_BYTES` from [mcp-kit](https://github.com/dumdummisha/mcp-kit)). A larger one comes back as an error that says what to do instead, such as exporting at a smaller scale or returning less.
 
 From the caller and the MCP client:
 
@@ -121,7 +121,7 @@ pnpm format:check
 pnpm build
 ```
 
-The tests run on the Node versions Vitest 5 supports (`^22.12.0 || ^24.0.0 || >=26.0.0`), which is narrower than the runtime requirement. CI (`.github/workflows/ci.yml`) runs them on Node 24, and runs the token tests on macOS as well, because the access control list check reads macOS `ls -le` output. `pnpm test:smoke` builds `dist/cli.js` and drives it over stdio with the MCP SDK client (`test/cli.test.ts`); it needs port 38547 free, skips on a desktop where an agent session holds it, and always runs on CI.
+The tests run on the Node versions Vitest 5 supports (`^22.12.0 || ^24.0.0 || >=26.0.0`), which is narrower than the runtime requirement. CI (`.github/workflows/ci.yml`) runs them on Node 24. Serving and shutdown, the result size limit, the guide's serving, the token file's private-file checks and the test helpers come from [mcp-kit](https://github.com/dumdummisha/mcp-kit), pinned by commit in `package.json`; its own tests cover them, the access control list check on macOS included. `pnpm build` runs the kit's `mcp-kit-build`, which bundles `dist/cli.js`, then bundles the plugin with esbuild. `pnpm test:smoke` builds `dist/cli.js` and drives it over stdio with the MCP SDK client (`test/cli.test.ts`); it needs port 38547 free, skips on a desktop where an agent session holds it, and always runs on CI.
 
 Keep these in step:
 

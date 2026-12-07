@@ -23,16 +23,3 @@ jobs:
       - run: pnpm format:check
       # Builds once, then drives the built CLI over stdio; CI sets CI, so the suite cannot skip.
       - run: pnpm test:smoke
-
-  # The token file's access-list check reads macOS `ls -le` output, which only a macOS runner exercises.
-  token-macos:
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v5
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v5
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - run: pnpm vitest run test/token.test.ts

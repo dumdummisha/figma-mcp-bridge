@@ -1,14 +1,6 @@
-import { fileURLToPath } from 'node:url'
-
-import {
-  type CallToolResult,
-  McpServer,
-  SERVER_INFO_META_KEY,
-  type ServerContext,
-  STDIO_DEFAULT_MAX_BUFFER_SIZE,
-} from '@modelcontextprotocol/server'
+import { loadServedSkills, MAX_LINE_BYTES, skillsDirectory, stamp, textResult } from '@dumdummisha/mcp-kit'
+import { type CallToolResult, McpServer, type ServerContext } from '@modelcontextprotocol/server'
 import { type SkillCatalog } from '@modelcontextprotocol/server/ext/skills'
-import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node'
 import { z } from 'zod'
 
 import { type Bridge } from './bridge.js'
@@ -17,17 +9,21 @@ import { TOKEN_PATH } from './token.js'
 
 const SERVER_INFO = { name: 'figma-mcp-bridge', version: '2.0.0' }
 
-// Modern protocol only: a client that offers only the 2025 initialize handshake is refused.
-export const SERVE_OPTIONS = { legacy: 'reject' } as const
-
-// The skills folder sits beside src/ and dist/, so this resolves from the sources in tests and from the build.
-export const SKILLS_DIRECTORY = fileURLToPath(new URL('../skills', import.meta.url))
+export const SKILLS_DIRECTORY = skillsDirectory(import.meta.url)
 
 // Where the skills extension serves the guide: skill://<skill folder>/SKILL.md, also readable with resources/read.
 export const SKILL_URI = 'skill://figma-bridge/SKILL.md'
 
-// strict: a skill that fails validation stops the start instead of being skipped with a warning on stderr.
-export const loadServedSkills = (): Promise<SkillCatalog> => loadSkills(SKILLS_DIRECTORY, { strict: true })
+// The instructions send every agent to the guide, so a package without its skills folder does not start.
+export const loadGuide = async (): Promise<SkillCatalog> => {
+  const skills = await loadServedSkills(SKILLS_DIRECTORY)
+
+  if (skills === undefined) {
+    throw new Error(`The guide folder ${SKILLS_DIRECTORY} is missing; reinstall figma-mcp-bridge`)
+  }
+
+  return skills
+}
 
 // The whole text stays within 512 characters, this server's brevity target, so no client cuts off the essentials.
 const INSTRUCTIONS =
@@ -59,37 +55,20 @@ const timeoutParameter = z
 
 const toMilliseconds = (seconds: number): number => Math.round(seconds * 1000)
 
-// An SDK v2 client closes its stdio connection, losing every call in flight, when a line outgrows its read buffer
-// (STDIO_DEFAULT_MAX_BUFFER_SIZE). The buffer holds a line's unread bytes plus the whole incoming chunk, which can also
-// carry the start of the next message, so one read stays in reserve: 64 KiB, libuv's read size (measured on Node 24).
-const READ_CHUNK_BYTES = 64 * 1024
-export const MAX_LINE_BYTES = STDIO_DEFAULT_MAX_BUFFER_SIZE - READ_CHUNK_BYTES
-
-const textResult = (value: unknown, isError = false): CallToolResult => ({
-  isError,
-  content: [{ type: 'text', text: JSON.stringify(value) }],
-})
-
 const errorResult = (result: Extract<CommandResult, { ok: false }>): CallToolResult =>
   textResult({ error: result.error, logs: result.logs }, true)
 
-// The SDK stamps a result with resultType and the server info unless the handler did, so stamping here makes the
-// measured line the one it sends.
-const stamp = (result: CallToolResult): CallToolResult => ({
-  ...result,
-  resultType: 'complete',
-  _meta: { [SERVER_INFO_META_KEY]: SERVER_INFO },
-})
-
 // Wraps a tool handler so every result fits in one stdio line. A larger one becomes an error carrying the tool's
-// advice and the sizes, never caller input, so the replacement is small whatever the request held.
+// advice and the sizes, never caller input, so the replacement is small whatever the request held. The kit's fitted
+// would also turn a thrown error into a JSON error result; here a thrown error stays the SDK's, a plain-text error
+// result holding its message, as the bridge has always sent it.
 const fitted =
   <TArguments>(
     tooLarge: (isError: boolean) => string,
     handler: (args: TArguments, ctx: ServerContext) => Promise<CallToolResult>
   ) =>
   async (args: TArguments, ctx: ServerContext): Promise<CallToolResult> => {
-    const result = stamp(await handler(args, ctx))
+    const result = stamp(await handler(args, ctx), SERVER_INFO)
     const bytes = Buffer.byteLength(JSON.stringify({ jsonrpc: '2.0', id: ctx.mcpReq.id, result })) + 1
 
     if (bytes <= MAX_LINE_BYTES) {
@@ -98,7 +77,7 @@ const fitted =
 
     const message = `${tooLarge(result.isError === true)} It comes to ${bytes} bytes; one response carries ${MAX_LINE_BYTES}.`
 
-    return stamp(textResult({ error: { message } }, true))
+    return stamp(textResult({ error: { message } }, true), SERVER_INFO)
   }
 
 // serveStdio calls this once per client connection; the bridge and the skill catalog are shared, so they are created

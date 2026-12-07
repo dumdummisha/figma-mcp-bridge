@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 
+import { hasErrorCode } from '@dumdummisha/mcp-kit'
 import { type RawData, WebSocket, WebSocketServer } from 'ws'
 import { type z } from 'zod'
 
@@ -19,7 +20,6 @@ import {
   type SessionInfo,
   WelcomeSchema,
 } from './protocol.js'
-import { hasCode } from './token.js'
 
 // How long a handshake or a control message (the session list) may take. Both are answered from memory over
 // loopback, which takes well under a millisecond; the deadline bounds how long an unauthenticated socket can hold
@@ -114,7 +114,7 @@ const listenOn = (server: Server, port: number, host: string): Promise<number> =
 // EADDRNOTAVAIL: the host has no ::1 address. EAFNOSUPPORT: the host has no IPv6 at all. Either way no program can
 // listen on ::1, so there is nothing to hold.
 export const isMissingIpv6 = (error: unknown): boolean =>
-  hasCode(error, 'EADDRNOTAVAIL') || hasCode(error, 'EAFNOSUPPORT')
+  hasErrorCode(error, 'EADDRNOTAVAIL') || hasErrorCode(error, 'EAFNOSUPPORT')
 
 // close() only stops accepting and waits for open connections; one that never upgraded (a partial HTTP request) would
 // keep it waiting on the peer. Upgraded sockets have left the server and are terminated separately.
@@ -732,7 +732,7 @@ export class Bridge {
     try {
       port = await hub.listen(this.port)
     } catch (error) {
-      if (hasCode(error, 'EADDRINUSE')) {
+      if (hasErrorCode(error, 'EADDRINUSE')) {
         await this.join(token)
         return
       }

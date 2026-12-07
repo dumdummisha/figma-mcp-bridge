@@ -1,6 +1,4 @@
-import { once } from 'node:events'
-import { createServer, type Server, type Socket } from 'node:net'
-
+import { boundPort } from '@dumdummisha/mcp-kit/testing'
 import { type WebSocket, WebSocketServer } from 'ws'
 
 import { createNonce, createProof } from '../src/handshake.js'
@@ -8,37 +6,6 @@ import { createNonce, createProof } from '../src/handshake.js'
 interface IListener {
   port: number
   close: () => Promise<void>
-}
-
-// Resolves with the port the server bound while it holds it; a bind error rejects.
-export const boundPort = async (server: Server | WebSocketServer): Promise<number> => {
-  await once(server, 'listening')
-  const address = server.address()
-
-  if (typeof address !== 'object' || address === null) {
-    throw new Error('The server is not listening on a TCP port')
-  }
-
-  return address.port
-}
-
-// Accepts connections on 127.0.0.1 and never answers, like a program squatting on the port.
-export const listenSilently = async (): Promise<IListener & { connections: () => number }> => {
-  const sockets = new Set<Socket>()
-  const server = createServer((socket) => sockets.add(socket))
-  server.listen(0, '127.0.0.1')
-  const port = await boundPort(server)
-
-  const close = (): Promise<void> =>
-    new Promise((resolve) => {
-      server.close(() => resolve())
-
-      for (const socket of sockets) {
-        socket.destroy()
-      }
-    })
-
-  return { port, close, connections: () => sockets.size }
 }
 
 // Sends a challenge and answers every hello with a welcome whose proof is made up, recording the hellos it receives.

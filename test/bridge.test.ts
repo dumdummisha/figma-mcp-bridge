@@ -2,13 +2,14 @@ import { readFileSync } from 'node:fs'
 import { connect, createServer, type Socket } from 'node:net'
 import { networkInterfaces } from 'node:os'
 
+import { boundPort, listenSilently } from '@dumdummisha/mcp-kit/testing'
 import { afterEach, describe, expect, it } from 'vitest'
 import { WebSocket } from 'ws'
 
 import { Bridge, HANDSHAKE_TIMEOUT_MS, Hub, isMissingIpv6 } from '../src/bridge.js'
 import { createNonce, createProof, isValidProof } from '../src/handshake.js'
 import { BRIDGE_PORT, type CommandResult, MAX_MESSAGE_BYTES, MAX_TIMEOUT_MS } from '../src/protocol.js'
-import { boundPort, listenAsImpostor, listenAsSilentHub, listenSilently } from './listeners.js'
+import { listenAsImpostor, listenAsSilentHub } from './listeners.js'
 
 const TOKEN = createNonce()
 

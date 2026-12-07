@@ -1,22 +1,15 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { Client, InMemoryTransport, ReadBuffer } from '@modelcontextprotocol/client'
+import { MAX_LINE_BYTES } from '@dumdummisha/mcp-kit'
+import { connectInMemory } from '@dumdummisha/mcp-kit/testing'
+import { type Client } from '@modelcontextprotocol/client'
 import { SkillsClient } from '@modelcontextprotocol/client/ext/skills'
-import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server'
-import { serveStdio } from '@modelcontextprotocol/server/stdio'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { Bridge, type BridgeStatus } from '../src/bridge.js'
 import { BRIDGE_PORT, type Command, type CommandResult } from '../src/protocol.js'
-import {
-  createServer,
-  loadServedSkills,
-  MAX_LINE_BYTES,
-  SERVE_OPTIONS,
-  SKILL_URI,
-  SKILLS_DIRECTORY,
-} from '../src/server.js'
+import { createServer, loadGuide, SKILL_URI, SKILLS_DIRECTORY } from '../src/server.js'
 import { TOKEN_PATH } from '../src/token.js'
 
 interface IRecordedRequest {
@@ -26,7 +19,7 @@ interface IRecordedRequest {
 }
 
 // The guide as shipped, read once like the CLI does; the catalog is shared by every connection.
-const skills = await loadServedSkills()
+const skills = await loadGuide()
 const GUIDE_TEXT = readFileSync(join(SKILLS_DIRECTORY, 'figma-bridge', 'SKILL.md'), 'utf8')
 
 const cleanups: (() => Promise<void>)[] = []
@@ -52,35 +45,18 @@ const fakeBridge = (result: CommandResult) => {
   return { bridge, requests }
 }
 
-// serveStdio over an in-memory pair runs the same era negotiation as over stdin and stdout. Clients probe with
-// server/discover first ('auto'); a 'legacy' client sends only the 2025 initialize handshake.
-// `sent` collects each line the server writes, framed as the SDK frames stdio messages.
-const connect = async (
+// The real factory with the real serving options, over an in-memory pair. Clients probe with server/discover first
+// ('auto'); a 'legacy' client sends only the 2025 initialize handshake. `sent` collects each line the server writes.
+const connect = (
   bridge: Parameters<typeof createServer>[0],
   mode: 'auto' | 'legacy' = 'auto',
   sent: string[] = []
-): Promise<Client> => {
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair()
-  const send = serverTransport.send.bind(serverTransport)
-
-  serverTransport.send = (message, options) => {
-    sent.push(`${JSON.stringify(message)}\n`)
-
-    return send(message, options)
-  }
-
-  const handle = serveStdio(() => createServer(bridge, skills), { ...SERVE_OPTIONS, transport: serverTransport })
-  const client = new Client({ name: 'test', version: '1.0.0' }, { versionNegotiation: { mode } })
-
-  cleanups.push(async () => {
-    await client.close()
-    await handle.close()
-  })
-
-  await client.connect(clientTransport)
-
-  return client
-}
+): Promise<Client> =>
+  connectInMemory(
+    () => createServer(bridge, skills),
+    (cleanup) => cleanups.push(cleanup),
+    { mode, sent }
+  )
 
 // A JSON result or domain error is exactly one text block.
 const parseText = (result: Awaited<ReturnType<Client['callTool']>>): { error: { message: string } } => {
@@ -331,34 +307,6 @@ describe('createServer', () => {
     expect(Buffer.byteLength(atBudgetLine)).toBe(MAX_LINE_BYTES)
     expect(parseText(atBudget)).toStrictEqual({ value: 'x'.repeat(size - 1), logs: [] })
     expect(overBudget.isError).toBe(true)
-  })
-
-  it('keeps a line at the budget readable when the next message fills the rest of the read', () => {
-    // Arrange - a line of exactly the budget, then a chunk of one full read (64 KiB, libuv's read size) holding its
-    // newline and the start of the next message: the most the client's buffer holds at once
-    const readBytes = 64 * 1024
-
-    const line = (bytes: number): Buffer => {
-      const empty = `${JSON.stringify({ jsonrpc: '2.0', id: 1, result: { pad: '' } })}\n`
-
-      return Buffer.from(empty.replace('"pad":""', `"pad":"${'z'.repeat(bytes - empty.length)}"`))
-    }
-
-    const next = line(readBytes * 2)
-
-    const feed = (first: Buffer): unknown[] => {
-      const reader = new ReadBuffer()
-      reader.append(first.subarray(0, -1))
-      reader.append(Buffer.concat([first.subarray(-1), next.subarray(0, readBytes - 1)]))
-      const messages = [reader.readMessage()]
-      reader.append(next.subarray(readBytes - 1))
-
-      return [...messages, reader.readMessage()]
-    }
-
-    // Act + Assert - the reserve is what keeps the read inside the buffer
-    expect(feed(line(MAX_LINE_BYTES))).toHaveLength(2)
-    expect(() => feed(line(STDIO_DEFAULT_MAX_BUFFER_SIZE - 100))).toThrow('ReadBuffer exceeded maximum size')
   })
 
   it.for<[string, string, Partial<Parameters<typeof createServer>[0]>, string]>([
