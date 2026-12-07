@@ -8,7 +8,7 @@ last_verified: '2026-11-10'
 
 ## Purpose
 
-Three tools read Figma through its REST API with a personal access token. They are built to answer design questions in few calls and few tokens: the pasted URL works as input, output is compact text with real node ids, and every result ends with a `next:` line naming the follow-up calls. This skill carries the order to call them in, the recipes for the common requests, and the traps a fresh session would otherwise rediscover.
+Three tools read Figma through its REST API with a personal access token. They are built to answer design questions in few calls and few tokens: the pasted URL works as input, output is compact text with real node ids, and results end with a `next:` line naming the follow-up calls (a search that finds nothing says how to widen it instead). This skill carries the order to call them in, the recipes for the common requests, and the traps a fresh session would otherwise rediscover.
 
 | Tool            | Answers                                                                                    | Cost                                     |
 | --------------- | ------------------------------------------------------------------------------------------ | ---------------------------------------- |
@@ -29,12 +29,12 @@ Three tools read Figma through its REST API with a personal access token. They a
 
   Then `file=main` works anywhere in that project. The file is re-read on every call.
 
-- **Cache.** API responses and renders live under `~/.misha-figma/cache/<fileKey>/` (override with `FIGMA_CACHE_DIR`, an absolute path). Every outline and inspect result prints a `raw:` path to the cached JSON; read it with `jq` for anything the formatted output leaves out instead of calling the API again.
+- **Cache.** API responses and renders live under `~/.misha-figma/cache/<fileKey>/` (override with `FIGMA_CACHE_DIR`, an absolute path). Every inspect result, and every outline that is not a search, prints a `raw:` path to the cached JSON; read it with `jq` for anything the formatted output leaves out instead of calling the API again.
 
-## Inputs every tool accepts
+## Inputs
 
-- `file`: the Figma URL exactly as the user pasted it, a bare file key, or an alias. The URL's `node-id` is used as the node when no `node` is passed. After the first call, reuse the short ref the output prints (`file=main` or the key).
-- `node`: an id in either form, `1234-5678` (URL form) or `1234:5678` (API form). Instance-internal ids such as `I1234:5690;210:37` are valid too.
+- `file` (every tool): the Figma URL exactly as the user pasted it, a bare file key, or an alias. The URL's `node-id` is used as the node when no `node` is passed, and by `figma_render` when it gets neither `nodes` nor `parent`. After the first call, reuse the short ref the output prints (`file=main` or the key).
+- `node` (`figma_outline` and `figma_inspect`; `figma_render` takes `nodes`, a comma-separated list, or `parent` instead): an id in either form, `1234-5678` (URL form) or `1234:5678` (API form). Instance-internal ids such as `I1234:5690;210:37` are valid too.
 
 ## Call order
 
@@ -42,9 +42,9 @@ Three tools read Figma through its REST API with a personal access token. They a
 2. Drill down with `figma_outline node=<section id>` until the output shows screens. Screens are grouped by size (`FRAME 390×844 ×12`) with an `ids:` line; singletons of odd sizes are usually headers, banners or legends. Quoted `notes:` are designer annotations and often carry specs (timings, "copy to be confirmed").
 3. Then either `figma_inspect node=<screen id>` for the spec, or `figma_render` for images.
 
-Each result ends with a `next:` line; follow it.
+Results end with a `next:` line; follow it.
 
-When the user describes a screen instead of linking it, skip the drilling: `figma_outline file=<ref> node=<page or section id> query="<copy or name>"` returns every match with the screen that contains it.
+When the user describes a screen instead of linking it, skip the drilling: `figma_outline file=<ref> node=<page or section id> query="<copy or name>"` returns up to 40 matches, each with the screen that contains it, and says how many there were in all.
 
 ## Recipes
 
@@ -56,7 +56,7 @@ When the user describes a screen instead of linking it, skip the drilling: `figm
 
 **Spec a screen for implementation.** `figma_inspect file=<ref> node=<screen id>`. Read the tokens header first: colors and type styles with their Figma style names and usage counts, plus the font families. Then the elements in reading order, each with position `@x,y` relative to the screen, text, CSS-ready values (hex, `linear-gradient(180deg, ...)`, `flex column gap 12 pad 20/16/32/16`, `radius 8`, `shadow x y blur #hex`) and prototype links (`→ navigate 123:456`, `→ change to 45:678`).
 
-**Open a component.** Instances collapse to one line: component set and variant (`Chip {State=Selected, Size=M}`), own fill and radius, and up to three labels with their styles. Pass `expand=<instance id>` to walk inside one. An instance with more texts than that (a keyboard, a list) shows only a count.
+**Open a component.** Instances collapse to one line: component set and variant (`Chip {State=Selected, Size=M}`), own fill and radius, and up to three labels with their styles. Pass `expand=<instance id>` to walk inside one. An instance with more texts than that (a keyboard, a list) shows their count and the first of them.
 
 **Quick visual overview of a flow.** `figma_render file=<ref> nodes=<ids line> describe="<question>"`. A cheap vision model (by default `claude-haiku-5-5` in Claude Code and `openai/gpt-6-astra` in OpenCode, at `medium` effort; other clients pass `describeModel`) answers in text and refers to screens by node id; no image reaches your context. Batches of ten run in parallel, so a 14-screen flow comes back as two separately written parts.
 
@@ -84,7 +84,7 @@ Never take a hex value, font or piece of copy from a vision answer when inspect 
 
 ## Errors and limits
 
-- **Too large.** Every response is capped at 30 MB; a whole page fetched at full depth reached ~89 MB. `figma_inspect` refuses pages and sections outright. Outline the page and target a section or screen.
+- **Too large.** Every API response is capped at 30 MB (render downloads are not); a whole page fetched at full depth reached ~89 MB. `figma_inspect` refuses pages and sections, but only after fetching the node whole, so inspecting a large page can hit the cap first. Outline the page and target a section or screen.
 - **Rate limits.** File, node and image reads share Figma's strictest tier (roughly 10-20 per minute below Enterprise). A short `Retry-After` is waited out once; a long one fails with `RATE_LIMITED`, the plan tier and whether the seat is View/Collab ("low"). Cached results stay usable; do not pass `shouldRefresh` while rate limited.
 - **Auth.** `AUTH_MISSING` or `AUTH_INVALID` means the personal access token is absent, expired or missing a scope the tools need: stop and give the user the setup steps from the error. `FORBIDDEN` means the token's account cannot open that file, or the token lacks a file scope.
 - **Not found.** Node ids come from outline output or the URL; a typo returns `NOT_FOUND`.
@@ -93,7 +93,7 @@ Never take a hex value, font or piece of copy from a vision answer when inspect 
 
 ## Figma Slides and Editing
 
-Reading a Slides deck, and changing any Figma file, happens in the user's browser with the `tab_*` tools, under `workflow-macos-automation` (its Canvas Apps in the Browser section has the procedure: thumbnails and panels by ref, the canvas by `tab_screenshot` and point clicks, text by `tab_type` without a ref).
+Changing a design file open in the Figma desktop app goes through this server's `figma_run_script` and `figma_export_png`, with the Figma MCP Bridge plugin running in the file (the `figma-bridge` guide, `skill://figma-bridge/SKILL.md`). Reading a Slides deck, and working in a file in the browser, needs browser tooling this server does not have: the `tab_*` tools, under `workflow-macos-automation` (its Canvas Apps in the Browser section has the procedure: thumbnails and panels by ref, the canvas by `tab_screenshot` and point clicks, text by `tab_type` without a ref).
 
 - Find the deck's tab with `tab_list`; the slide thumbnails in the left panel are DOM buttons ("Slide 6"), and right-clicking one opens a menu with Duplicate. A duplicate lands right after its slide, so new slides in a given order need no thumbnail drags.
 - Find a slide by its title in a screenshot, not by its number: colleagues edit decks live (their avatars show in the top right), and a slide's number shifts when one is added above it.

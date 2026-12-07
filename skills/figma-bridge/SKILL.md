@@ -11,12 +11,13 @@ The server edits files open in the Figma desktop app: a development plugin runni
 
 misha-figma has two ways into a file, each with its own prerequisite:
 
-| Tools                                                  | Reach the file through                        | Need                                                                            |
-| ------------------------------------------------------ | --------------------------------------------- | ------------------------------------------------------------------------------- |
-| `figma_outline`, `figma_inspect`, `figma_render`       | Figma's REST API, by URL or file key          | A Figma personal access token stored with the `login` subcommand                |
-| `figma_status`, `figma_run_script`, `figma_export_png` | The plugin, in a file open in the desktop app | The Figma desktop app with the plugin running in the file, and the bridge token |
+| Tools                                            | Reach the file through                        | Need                                                                            |
+| ------------------------------------------------ | --------------------------------------------- | ------------------------------------------------------------------------------- |
+| `figma_outline`, `figma_inspect`, `figma_render` | Figma's REST API, by URL or file key          | A Figma personal access token stored with the `login` subcommand                |
+| `figma_run_script`, `figma_export_png`           | The plugin, in a file open in the desktop app | The Figma desktop app with the plugin running in the file, and the bridge token |
+| `figma_status`                                   | Neither: it reports the state of both         | Nothing; call it any time                                                       |
 
-- Read through REST for anything a design question needs: finding a screen, exact copy, colors, fonts and layout, images of screens. It works on any file the token's account can open, with no app running, and its results are cached. The `workflow-figma` guide (`skill://workflow-figma/SKILL.md`) has its recipes.
+- Read through REST for anything a design question needs: finding a screen, exact copy, colors, fonts and layout, images of screens. It works on any design file the token's account can open (not Slides decks), with no app running, and its results are cached. The `workflow-figma` guide (`skill://workflow-figma/SKILL.md`) has its recipes.
 - Use the plugin to change a file (no REST endpoint writes file content), or to read what the REST tools do not return: variables (Figma's variables REST API serves Enterprise plans only), anything else only the Plugin API exposes, or a file the token's account cannot open. Read before you write with a read-only script.
 - A REST tool that fails with `AUTH_MISSING` or `AUTH_INVALID` is about the personal access token; a plugin tool that fails with "No Figma file is connected" or a bridge-token error is about the desktop app and the plugin. Neither fixes the other. `figma_status` reports both: the bridge state and `personalAccessToken` (`stored`, `missing` with the login command, or `unusable` with the reason).
 

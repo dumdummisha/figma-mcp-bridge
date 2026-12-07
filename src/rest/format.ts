@@ -45,7 +45,8 @@ interface ISearchView {
   matches: ISearchMatch[]
 }
 
-// Every result ends with a `next:` line of follow-up calls with real ids, so the output teaches the call order.
+// Results end with a `next:` line of follow-up calls with real ids, so the output teaches the call order; a search
+// with no match says how to widen it instead.
 export const formatOverview = (
   target: IFigmaTarget,
   meta: IFigmaMetaResponse,
