@@ -52,7 +52,7 @@
     "url": "https://github.com/dumdummisha/figma-mcp-bridge.git"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24"
   },
   "files": [
     "dist",

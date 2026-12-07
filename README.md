@@ -32,7 +32,7 @@ The usage guides cover the rest: the call order and recipes for reading, how scr
 
 ## Setup
 
-Requirements: macOS or Linux (the token files rely on POSIX permissions), Node 20 or later (`engines.node` in `package.json`, matching the MCP SDK) and pnpm. The reading tools need a Figma account that can open the files. The plugin tools need the Figma desktop app (development plugins cannot be imported in the browser). Vision descriptions from `figma_render` run `claude` or `opencode`, signed in, from the `PATH` your MCP client starts the server with.
+Requirements: macOS or Linux (the token files rely on POSIX permissions), Node 24 or later (`engines.node` in `package.json`, the floor of the mcp-kit library it is built on) and pnpm. The reading tools need a Figma account that can open the files. The plugin tools need the Figma desktop app (development plugins cannot be imported in the browser). Vision descriptions from `figma_render` run `claude` or `opencode`, signed in, from the `PATH` your MCP client starts the server with.
 
 The server speaks only MCP protocol revision 2026-07-28 and refuses clients that offer only the 2025 `initialize` handshake. Claude Code 2.1.274 and later and OpenCode 2.4.0 and later negotiate 2026-07-28 by default; Codex CLI 0.174.0 and Antigravity CLI 1.5.25 negotiated it in testing.
 
@@ -148,7 +148,7 @@ pnpm format:check
 pnpm build
 ```
 
-The tests run on the Node versions Vitest 5 supports (`^22.12.0 || ^24.0.0 || >=26.0.0`), which is narrower than the runtime requirement. CI (`.github/workflows/ci.yml`) runs them on Node 24. Serving and shutdown, the command line and `login`, the result size limit, the guides' serving, the private-file checks, the vision reader and the test helpers come from [mcp-kit](https://github.com/dumdummisha/mcp-kit), pinned by commit in `package.json`; its own tests cover them, the access control list check on macOS included. `pnpm build` runs the kit's `mcp-kit-build`, which bundles `dist/cli.js`, then bundles the plugin with esbuild. The reading tools' tests run against a local stand-in for Figma's REST API and fake `claude` and `opencode` programs, so they call neither Figma nor a model. `pnpm test:smoke` builds `dist/cli.js` and drives a staged copy of `dist/` and `skills/` over stdio with the MCP SDK client (`test/cli.test.ts`); it needs port 38547 free, skips on a desktop where an agent session holds it, and always runs on CI.
+The tests run on the Node versions Vitest 5 supports (`^22.12.0 || ^24.0.0 || >=26.0.0`), which leaves out Node 25 of the runtime range. CI (`.github/workflows/ci.yml`) runs them on Node 24. Serving and shutdown, the command line and `login`, the result size limit, the guides' serving, the private-file checks, the vision reader and the test helpers come from [mcp-kit](https://github.com/dumdummisha/mcp-kit), pinned by commit in `package.json`; its own tests cover them, the access control list check on macOS included. `pnpm build` runs the kit's `mcp-kit-build`, which bundles `dist/cli.js`, then bundles the plugin with esbuild. The reading tools' tests run against a local stand-in for Figma's REST API and fake `claude` and `opencode` programs, so they call neither Figma nor a model. `pnpm test:smoke` builds `dist/cli.js` and drives a staged copy of `dist/` and `skills/` over stdio with the MCP SDK client (`test/cli.test.ts`); it needs port 38547 free, skips on a desktop where an agent session holds it, and always runs on CI.
 
 Keep these in step:
 
