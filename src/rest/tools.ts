@@ -1,4 +1,12 @@
-import { clientName, fitted, type IServerInfo, progressOf, visionModel } from '@dumdummisha/mcp-kit'
+import {
+  clientName,
+  fitted,
+  type IServerInfo,
+  type IVisionModel,
+  progressOf,
+  ToolError,
+  visionModel,
+} from '@dumdummisha/mcp-kit'
 import { type CallToolResult, type McpServer } from '@modelcontextprotocol/server'
 
 import { MAX_ATTACHED_IMAGES, RENDER_DEFAULT_FORMAT, RENDER_DEFAULT_SCALE, RENDER_MAX_NODES } from './config.js'
@@ -6,6 +14,23 @@ import { type FigmaFiles } from './files.js'
 import { InspectInputSchema, OutlineInputSchema, RenderInputSchema } from './types.js'
 
 const plainText = (text: string): CallToolResult => ({ content: [{ type: 'text', text }] })
+
+// The kit's refusal names its own argument, `model`; this tool's argument is `describeModel`.
+const describeVision = (
+  model: string | undefined,
+  variant: string | undefined,
+  client: string | undefined
+): IVisionModel => {
+  try {
+    return visionModel({ model, variant }, client)
+  } catch (error) {
+    if (error instanceof ToolError) {
+      throw new ToolError(error.message.replaceAll('`model`', '`describeModel`'), error.code, { cause: error })
+    }
+
+    throw error
+  }
+}
 
 // The three tools that read a file through Figma's REST API with a personal access token. They need neither the Figma
 // desktop app nor the plugin. Failures are JSON error results with a code (the kit's fitted).
@@ -70,9 +95,7 @@ export const registerReadingTools = (server: McpServer, files: FigmaFiles, serve
       async ({ format = RENDER_DEFAULT_FORMAT, scale = RENDER_DEFAULT_SCALE, ...args }, ctx) => {
         // Resolved before any request, so a client with no default model fails before anything is rendered.
         const vision =
-          args.describe === undefined
-            ? null
-            : visionModel({ model: args.describeModel, variant: args.describeVariant }, clientName(ctx))
+          args.describe === undefined ? null : describeVision(args.describeModel, args.describeVariant, clientName(ctx))
 
         const { text, images } = await files.render({
           ...args,

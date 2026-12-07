@@ -148,7 +148,11 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
 
     // Assert
     expect(result.isError).toBe(true)
-    expect(errorOf(result)).toMatchObject({ code: 'VALIDATION_ERROR', message: expect.stringContaining('test') })
+    const { code, message } = errorOf(result)
+
+    expect(code).toBe('VALIDATION_ERROR')
+    expect(message).toMatch(/^No default vision model for the MCP client "test"\. Pass `describeModel`: /u)
+    expect(message).not.toContain('`model`')
     expect(standIn.requests).toStrictEqual([])
   })
 
