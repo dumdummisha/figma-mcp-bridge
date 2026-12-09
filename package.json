@@ -1,6 +1,6 @@
 {
   "name": "misha-figma",
-  "version": "3.0.0",
+  "version": "3.1.0",
   "description": "MCP server that reads Figma files through the REST API and edits them through a local development plugin, with no MCP call quota",
   "scripts": {
     "build": "mcp-kit-build && esbuild plugin/src/code.ts --bundle --target=es2017 --outfile=plugin/dist/code.js",
