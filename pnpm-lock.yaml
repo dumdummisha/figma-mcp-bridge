@@ -200,8 +200,8 @@ importers:
   .:
     dependencies:
       '@dumdummisha/mcp-kit':
-        specifier: github:dumdummisha/mcp-kit#1a997042de1fbef9eb0ce6dbd189fdbd5349b4f7
-        version: https://codeload.github.com/dumdummisha/mcp-kit/tar.gz/1a997042de1fbef9eb0ce6dbd189fdbd5349b4f7(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/server@2.4.0)(esbuild@0.28.2)(zod@4.6.7)
+        specifier: github:dumdummisha/mcp-kit#150d1717fa58874009c02c91a10d43631498dfdb
+        version: https://codeload.github.com/dumdummisha/mcp-kit/tar.gz/150d1717fa58874009c02c91a10d43631498dfdb(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/server@2.4.0)(esbuild@0.28.2)(zod@4.6.7)
       '@modelcontextprotocol/server':
         specifier: ^2.4.0
         version: 2.4.0
@@ -239,9 +239,9 @@ importers:
 
 packages:
 
-  '@dumdummisha/mcp-kit@https://codeload.github.com/dumdummisha/mcp-kit/tar.gz/1a997042de1fbef9eb0ce6dbd189fdbd5349b4f7':
-    resolution: {gitHosted: true, integrity: sha512-H6Aht2PNNtb32mbCuR8ZS4LqAT14KH3bqEEO/WrS+3UKrplum5Gz7RNV9Rdpr5/MwOtX79AXpE8an0aVCgZujw==, tarball: https://codeload.github.com/dumdummisha/mcp-kit/tar.gz/1a997042de1fbef9eb0ce6dbd189fdbd5349b4f7}
-    version: 0.4.0
+  '@dumdummisha/mcp-kit@https://codeload.github.com/dumdummisha/mcp-kit/tar.gz/150d1717fa58874009c02c91a10d43631498dfdb':
+    resolution: {gitHosted: true, integrity: sha512-efJO5vhjU6HB9fpHJKs/nAqJ6zpUnXxjch2rvtbyfdYkjGGw2IC016mjWRskbL0M+DKRDn10swI554kDts5H1A==, tarball: https://codeload.github.com/dumdummisha/mcp-kit/tar.gz/150d1717fa58874009c02c91a10d43631498dfdb}
+    version: 0.4.1
     engines: {node: '>=24'}
     hasBin: true
     peerDependencies:
@@ -1021,7 +1021,7 @@ packages:
 
 snapshots:
 
-  '@dumdummisha/mcp-kit@https://codeload.github.com/dumdummisha/mcp-kit/tar.gz/1a997042de1fbef9eb0ce6dbd189fdbd5349b4f7(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/server@2.4.0)(esbuild@0.28.2)(zod@4.6.7)':
+  '@dumdummisha/mcp-kit@https://codeload.github.com/dumdummisha/mcp-kit/tar.gz/150d1717fa58874009c02c91a10d43631498dfdb(@modelcontextprotocol/client@2.4.0)(@modelcontextprotocol/server@2.4.0)(esbuild@0.28.2)(zod@4.6.7)':
     dependencies:
       '@modelcontextprotocol/server': 2.4.0
       zod: 4.6.7

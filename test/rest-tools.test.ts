@@ -2,7 +2,6 @@ import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { ToolError } from '@dumdummisha/mcp-kit'
 import { connectInMemory, createCliStubs, PNG_BYTES } from '@dumdummisha/mcp-kit/testing'
 import { type Client } from '@modelcontextprotocol/client'
 import { afterEach, describe, expect, it, onTestFinished } from 'vitest'
@@ -12,7 +11,8 @@ import { BRIDGE_PORT } from '../src/protocol.js'
 import { FigmaApi, verifyToken } from '../src/rest/api.js'
 import { cacheDirectory } from '../src/rest/config.js'
 import { FigmaFiles } from '../src/rest/files.js'
-import { createServer, loadGuide } from '../src/server.js'
+import { figmaSignIn } from '../src/rest/sign-in.js'
+import { createServer } from '../src/server.js'
 import { FILE_KEY, renderOf, startFigmaStandIn } from './figma-stand-in.js'
 
 const TOKEN = 'figd_example-token'
@@ -33,7 +33,9 @@ process.stdin.on('end', () => {
   process.stdout.write(JSON.stringify({ type: 'result', is_error: false, result }) + '\\n')
 })`
 
-const skills = await loadGuide()
+// A signal for checks no test cancels.
+const UNCANCELLED = new AbortController().signal
+
 const cleanups: (() => Promise<void>)[] = []
 
 afterEach(async () => {
@@ -48,26 +50,31 @@ const idleBridge = {
 }
 
 // The real factory over an in-memory pair, its reader pointed at a stand-in for Figma's REST API, with a private cache
-// and working folder per test.
-const connectReader = async (readToken: (signal: AbortSignal) => Promise<string> = () => Promise.resolve(TOKEN)) => {
+// and working folder per test. The reader takes its token from a stand-in for the sign-in's stored one, and its
+// errors from the real sign-in; test/sign-in.test.ts stores a token through the sign-in itself.
+const connectReader = async () => {
   const standIn = await startFigmaStandIn((cleanup) => cleanups.push(cleanup))
   const root = mkdtempSync(join(tmpdir(), 'misha-figma-reader-'))
   cleanups.push(() => Promise.resolve(rmSync(root, { recursive: true, force: true })))
   const cache = join(root, 'cache')
+  const signIn = figmaSignIn(standIn.baseUrl)
 
   const files = new FigmaFiles({
-    api: new FigmaApi({ baseUrl: standIn.baseUrl, readToken, cacheDirectory: () => cache }),
+    api: new FigmaApi({
+      baseUrl: standIn.baseUrl,
+      signIn: { read: () => Promise.resolve(TOKEN), required: signIn.required },
+      cacheDirectory: () => cache,
+    }),
     workingDirectory: root,
     cacheDirectory: () => cache,
   })
 
   const client = await connectInMemory(
-    () =>
-      createServer(idleBridge, { files, tokenStatus: () => Promise.resolve({ file: 'x', state: 'stored' }) }, skills),
+    () => createServer(idleBridge, files, signIn),
     (cleanup) => cleanups.push(cleanup)
   )
 
-  return { client, standIn, cache, root }
+  return { client, standIn, cache, root, signIn }
 }
 
 const textOf = (result: Awaited<ReturnType<Client['callTool']>>): string => {
@@ -205,41 +212,32 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
     expect(standIn.requests).toStrictEqual([])
   })
 
-  it('should pass on a missing personal access token as the error the token reader gives', async () => {
-    // Arrange
-    const missing = new ToolError(
-      'figma_outline, figma_inspect and figma_render need a Figma personal access token',
-      'AUTH_MISSING'
-    )
+  it.for<[string, number, string]>([
+    ['an invalid token', 401, 'Invalid token'],
+    ['an expired token', 403, 'Token expired'],
+  ])(
+    'should turn %s into the sign-in error that names figma_login and the bridge token apart',
+    async ([, status, err]) => {
+      // Arrange
+      const { client, standIn, signIn } = await connectReader()
+      standIn.queue.push({ status, body: { status, err } })
 
-    const { client, standIn } = await connectReader(() => Promise.reject(missing))
+      // Act
+      const result = await client.callTool({ name: 'figma_inspect', arguments: { file: FILE_KEY, node: '2:1' } })
 
-    // Act
-    const result = await client.callTool({ name: 'figma_inspect', arguments: { file: FILE_KEY, node: '2:1' } })
+      // Assert
+      const problem =
+        `Figma rejected the personal access token figma_outline, figma_inspect and figma_render use (${err}), not the ` +
+        'bridge token the Figma plugin asks for.'
 
-    // Assert
-    expect(errorOf(result)).toStrictEqual({ code: 'AUTH_MISSING', message: missing.message })
-    expect(standIn.requests).toStrictEqual([])
-  })
+      const { message } = signIn.required('AUTH_INVALID', {}, problem)
 
-  it('should stop at a rejected token with the login steps, naming it apart from the bridge token', async () => {
-    // Arrange
-    const { client, standIn } = await connectReader()
-    standIn.queue.push({ status: 401, body: { status: 401, err: 'Invalid token' } })
-
-    // Act
-    const result = await client.callTool({ name: 'figma_inspect', arguments: { file: FILE_KEY, node: '2:1' } })
-
-    // Assert
-    const error = errorOf(result)
-
-    expect(error.code).toBe('AUTH_INVALID')
-    expect(error.message).toMatch(/^Figma rejected the personal access token \(Invalid token\)\. STOP/u)
-    expect(error.message).toContain('file_content:read and file_metadata:read scopes')
-    expect(error.message).toContain(' login')
-    expect(error.message).toContain('not the bridge token the Figma plugin asks for')
-    expect(error.message).not.toContain(TOKEN)
-  })
+      expect(errorOf(result)).toStrictEqual({ code: 'AUTH_INVALID', message })
+      expect(message).toContain('call figma_login')
+      expect(message).toContain('report BLOCKED')
+      expect(message).not.toContain(TOKEN)
+    }
+  )
 
   it('should sit out a short Retry-After once and then answer', async () => {
     // Arrange
@@ -290,7 +288,7 @@ describe('[rest] Redirects - the token stays with Figma', () => {
 
     // Act
     const read = await client.callTool({ name: 'figma_inspect', arguments: { file: FILE_KEY, node: '2:1' } })
-    const check = verifyToken(standIn.baseUrl, TOKEN)
+    const check = verifyToken(standIn.baseUrl, TOKEN, UNCANCELLED)
 
     // Assert
     expect(read.isError).toBe(true)
@@ -343,7 +341,7 @@ describe('[rest] Token check - verifyToken', () => {
     standIn.queue.push(...responses)
 
     // Act
-    const checking = verifyToken(standIn.baseUrl, TOKEN)
+    const checking = verifyToken(standIn.baseUrl, TOKEN, UNCANCELLED)
 
     // Assert
     if (code === null) {

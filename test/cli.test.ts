@@ -1,10 +1,10 @@
 // Drives the built CLI over real stdio from a staged copy of what package.json files lists (dist/ and skills/), with no
 // sources and no node_modules. Run it with `pnpm test:smoke`, which builds dist/cli.js first.
-import { type ChildProcessByStdio } from 'node:child_process'
+import { type ChildProcessByStdio, execFile } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
-import { networkInterfaces } from 'node:os'
+import { networkInterfaces, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { type Readable, type Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
@@ -15,7 +15,6 @@ import { STDIO_DEFAULT_MAX_BUFFER_SIZE } from '@modelcontextprotocol/server'
 import { beforeAll, describe, expect, it, onTestFinished } from 'vitest'
 
 import { BRIDGE_PORT } from '../src/protocol.js'
-import { BRIDGE_GUIDE_URI, WORKFLOW_GUIDE_URI } from '../src/server.js'
 
 // Antigravity, the strictest measured client, sends SIGKILL about 300 ms after closing stdin (develop-mcp-servers,
 // clients.md), so every shutdown path finishes within that.
@@ -58,8 +57,8 @@ const parseText = (result: { content: { type: string; text?: string }[] }): Reco
   return JSON.parse(block?.type === 'text' ? (block.text ?? 'null') : 'null') as Record<string, unknown>
 }
 
-// The helper gives the CLI a private home, so it creates its own bridge token, finds no personal access token and never
-// reads the user's.
+// The helper gives the CLI a private home, so it creates its own bridge token, finds no personal access token, links
+// the skills into that home's client folders and never reads or writes the user's.
 const startCli = async () => {
   const { child, client, exited, home } = await startStdioServer(
     { executable: join(staged, 'dist', 'cli.js'), cwd: staged },
@@ -86,6 +85,26 @@ describe('staged package', () => {
 
     // Assert
     expect([manifest.main, manifest.ui].map((file) => existsSync(join(plugin, file)))).toStrictEqual([true, true])
+  })
+
+  it('has no login command: the token is stored only through figma_login', async () => {
+    // Arrange - a private home, so nothing the command might do reaches the user's
+    const home = await mkdtemp(join(tmpdir(), 'misha-figma-cli-'))
+    onTestFinished(() => rm(home, { recursive: true, force: true }))
+
+    // Act
+    const { code, stderr } = await new Promise<{ code: unknown; stderr: string }>((resolve) => {
+      execFile(
+        process.execPath,
+        [join(staged, 'dist', 'cli.js'), 'login'],
+        { env: { PATH: process.env.PATH, HOME: home } },
+        (error, _stdout, stderr) => resolve({ code: error?.code, stderr })
+      )
+    })
+
+    // Assert
+    expect(code).toBe(2)
+    expect(stderr).toBe('Unknown command. Usage: (no arguments) serve MCP over stdio; sync\n')
   })
 })
 
@@ -121,6 +140,10 @@ describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI 
       'figma_outline',
       'figma_inspect',
       'figma_render',
+      'figma_login',
+      'figma_auth_status',
+      'figma_login_cancel',
+      'figma_logout',
     ])
 
     expect(exit).toStrictEqual([0, null])
@@ -132,46 +155,30 @@ describe.runIf(process.env.CI !== undefined || (await isPortFree()))('built CLI 
     expect(await isPortFree()).toBe(true)
   })
 
-  it.for([
-    [BRIDGE_GUIDE_URI, 'figma-bridge'],
-    [WORKFLOW_GUIDE_URI, 'workflow-figma'],
-  ])('serves %s from the skills folder beside dist', async ([uri, name]) => {
-    const { client } = await startCli()
-    const guide = await readFile(join(staged, 'skills', name ?? '', 'SKILL.md'), 'utf8')
-
-    const { contents } = await client.readResource({ uri: uri ?? '' })
-
-    expect(contents).toStrictEqual([{ uri, mimeType: 'text/markdown', text: guide }])
-  })
-
-  it('says the personal access token is missing, apart from the bridge, and how to log in', async () => {
+  it('says the personal access token is missing and that figma_login stores one, apart from the bridge', async () => {
     // Arrange
     const { client, home } = await startCli()
 
     // Act
     const status = parseText(await client.callTool({ name: 'figma_status', arguments: {} }))
+    const authStatus = parseText(
+      await client.callTool({ name: 'figma_auth_status', arguments: { checkCredential: true } })
+    )
     const outline = await client.callTool({ name: 'figma_outline', arguments: { file: 'AbCdEfGhIjKlMnOpQrStUv' } })
 
     // Assert
     const { error } = parseText(outline) as { error: { message: string; code: string } }
 
-    expect(status).toMatchObject({
-      role: 'hub',
-      bridgeTokenFile: join(home, '.figma-mcp-bridge', 'token'),
-      personalAccessToken: {
-        file: join(home, '.misha-figma', 'personal-access-token'),
-        state: 'missing',
-        next: expect.stringMatching(/dist\/cli\.js login$/u),
-      },
+    expect(status).toMatchObject({ role: 'hub', bridgeTokenFile: join(home, '.figma-mcp-bridge', 'token') })
+
+    expect(authStatus).toStrictEqual({
+      attempt: null,
+      credential: { state: 'missing', detail: 'No Figma personal access token is stored.' },
     })
 
     expect(outline.isError).toBe(true)
     expect(error.code).toBe('AUTH_MISSING')
-
-    expect(error.message).toMatch(
-      /^figma_outline, figma_inspect and figma_render need a Figma personal access token, and none is stored\. .*do not use the Figma desktop app or the bridge token\. STOP/u
-    )
-
-    expect(error.message).toContain('dist/cli.js login')
+    expect(error.message).toMatch(/^No Figma personal access token is stored\. STOP/u)
+    expect(error.message).toContain('call figma_login')
   })
 })

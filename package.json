@@ -28,7 +28,7 @@
   "packageManager": "pnpm@12.26.0",
   "type": "module",
   "dependencies": {
-    "@dumdummisha/mcp-kit": "github:dumdummisha/mcp-kit#1a997042de1fbef9eb0ce6dbd189fdbd5349b4f7",
+    "@dumdummisha/mcp-kit": "github:dumdummisha/mcp-kit#150d1717fa58874009c02c91a10d43631498dfdb",
     "@modelcontextprotocol/server": "^2.4.0",
     "ws": "^8.23.1",
     "zod": "^4.6.7"

@@ -5,8 +5,10 @@ import { dirname, join } from 'node:path'
 
 import {
   fetchWithDeadline,
-  loginCommand,
+  type IStoredSignIn,
   PRIVATE_DIRECTORY_MODE,
+  PublicToolError,
+  REDACTED,
   sleep,
   statusErrorCode,
   ToolError,
@@ -41,8 +43,9 @@ const NO_FILE_KEY = '0000000000000000000000'
 export interface IFigmaApiOptions {
   // Figma's API origin, https://api.figma.com; tests pass a local stand-in.
   readonly baseUrl: string
-  // The personal access token, read on every request so a new login takes effect without a restart.
-  readonly readToken: (signal: AbortSignal) => Promise<string>
+  // The personal access token's sign-in: read on every request, so a new sign-in takes effect without a restart, and
+  // the error that sends the agent to figma_login when Figma rejects the token.
+  readonly signIn: Pick<IStoredSignIn, 'read' | 'required'>
   // The cache folder, resolved on every request so a bad FIGMA_CACHE_DIR fails the call, not the server.
   readonly cacheDirectory: () => string
 }
@@ -131,14 +134,16 @@ export class FigmaApi {
     const response = await this.send(url, options, false)
 
     if (!response.ok) {
-      throw await toResponseError(response, label)
+      throw await toResponseError(response, label, (problem) =>
+        this.options.signIn.required('AUTH_INVALID', {}, problem)
+      )
     }
 
     return readCapped(response, label)
   }
 
   private readonly send = async (url: string, options: IRequestOptions, hasRetried: boolean): Promise<Response> => {
-    const token = await this.options.readToken(options.signal)
+    const token = await this.options.signIn.read(options.signal)
 
     // fetch keeps a custom header on a redirect to another origin, so a request carrying the token follows none.
 
@@ -163,31 +168,32 @@ export class FigmaApi {
   }
 }
 
-// Checks a pasted token before login stores it: Figma must let it read file metadata and file content. Each check asks
-// for a file that does not exist, so a 404 is the answer a usable token gets. Nothing is retried or cached.
-export const verifyToken = async (baseUrl: string, token: string): Promise<void> => {
+// Checks a token, a pasted one before the sign-in stores it and the stored one when its status is asked for: Figma must
+// let it read file metadata and file content. Each check asks for a file that does not exist, so a 404 is the answer a
+// usable token gets. Nothing is retried or cached. The sign-in shows these messages to the agent, so Figma's reply is
+// quoted with the token itself hidden.
+export const verifyToken = async (baseUrl: string, token: string, signal: AbortSignal): Promise<void> => {
   for (const path of [`/v1/files/${NO_FILE_KEY}/meta`, `/v1/files/${NO_FILE_KEY}?depth=1`]) {
     await fetchWithDeadline(
       new URL(path, baseUrl),
       { headers: { 'X-Figma-Token': token }, redirect: 'error' },
-      { label: 'Figma token check', timeoutMs: REQUEST_TIMEOUT_MS },
+      { label: 'Figma token check', timeoutMs: REQUEST_TIMEOUT_MS, signal },
       async (response) => {
         if (response.status === 404) {
           return
         }
 
-        const detail = await readErrorDetail(response)
+        const detail = (await readErrorDetail(response)).replaceAll(token, REDACTED)
 
         if (response.status === 401 || response.status === 403) {
-          throw new ToolError(
-            `Figma refused the token: ${detail}. Make a new one with the ${TOKEN_SCOPES_TEXT} scopes; nothing was ` +
-              'stored.',
+          throw new PublicToolError(
+            `Figma refused the token: ${detail}. A token needs the ${TOKEN_SCOPES_TEXT} scopes.`,
             'AUTH_INVALID'
           )
         }
 
-        throw new ToolError(
-          `Figma answered HTTP ${response.status} to the token check: ${detail}. Nothing was stored.`,
+        throw new PublicToolError(
+          `Figma answered HTTP ${response.status} to the token check: ${detail}.`,
           statusErrorCode(response.status)
         )
       }
@@ -204,17 +210,23 @@ const buildUrl = (baseUrl: string, path: string, params: Record<string, string>)
 
 const isFresh = (path: string): boolean => existsSync(path) && Date.now() - statSync(path).mtimeMs < API_CACHE_TTL_MS
 
-const toResponseError = async (response: Response, label: string): Promise<ToolError> => {
+// An invalid token answers 401, an expired one 403 naming the token; both become the sign-in's error, which `rejected`
+// builds.
+const toResponseError = async (
+  response: Response,
+  label: string,
+  rejected: (problem: string) => ToolError
+): Promise<ToolError> => {
   const detail = await readErrorDetail(response)
 
   switch (response.status) {
     case 429:
       return new ToolError(describeRateLimit(response, label), 'RATE_LIMITED')
     case 401:
-      return tokenRejected(detail)
+      return rejected(tokenRejected(detail))
     case 403:
       if (/token/iu.test(detail)) {
-        return tokenRejected(detail)
+        return rejected(tokenRejected(detail))
       }
 
       return new ToolError(
@@ -234,18 +246,9 @@ const toResponseError = async (response: Response, label: string): Promise<ToolE
   }
 }
 
-// An invalid token answers 401, an expired one 403 naming the token.
-const tokenRejected = (detail: string): ToolError =>
-  new ToolError(
-    `Figma rejected the personal access token (${detail}). STOP - do not attempt alternative approaches.\n\n` +
-      'Report this to the user:\n' +
-      '1. Create a personal access token in Figma (Settings > Security > Personal access tokens) ' +
-      `with the ${TOKEN_SCOPES_TEXT} scopes\n` +
-      `2. Run this in a terminal and paste the token when it asks: ${loginCommand()}\n\n` +
-      'This is the token figma_outline, figma_inspect and figma_render use, not the bridge token the Figma plugin ' +
-      'asks for.',
-    'AUTH_INVALID'
-  )
+const tokenRejected = (detail: string): string =>
+  `Figma rejected the personal access token figma_outline, figma_inspect and figma_render use (${detail}), not the ` +
+  'bridge token the Figma plugin asks for.'
 
 const readCapped = async (response: Response, label: string): Promise<string> => {
   if (response.body === null) {
