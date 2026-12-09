@@ -235,8 +235,12 @@ export class FigmaFiles {
 
     const failed = responses.find((response) => response.err !== null)
 
+    // Figma's own text stays out of the result: a provider diagnostic may quote the token the request carried.
     if (failed !== undefined) {
-      throw new ToolError(`Figma could not render: ${failed.err}`, 'EXTERNAL_API_ERROR')
+      throw new ToolError(
+        'Figma could not render these nodes. Try fewer nodes, a smaller scale or another format.',
+        'EXTERNAL_API_ERROR'
+      )
     }
 
     const urls = new Map(responses.flatMap((response) => Object.entries(response.images)))

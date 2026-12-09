@@ -236,6 +236,26 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
     expect(message).not.toContain(TOKEN)
   })
 
+  it('should turn a render Figma answers with an error into a fixed message, never quoting Figma', async () => {
+    // Arrange - the nodes are cached by a first render, so the queued reply answers the images request
+    const { client, standIn } = await connectReader()
+    await client.callTool({ name: 'figma_render', arguments: { file: FILE_KEY, nodes: '2:3' } })
+    standIn.queue.push({ status: 200, body: { err: `Render failed for ${TOKEN}`, images: {} } })
+
+    // Act
+    const result = await client.callTool({
+      name: 'figma_render',
+      arguments: { file: FILE_KEY, nodes: '2:3', scale: 2 },
+    })
+
+    // Assert
+    expect(standIn.requests.at(-1)?.path).toBe(`/v1/images/${FILE_KEY}`)
+    expect(errorOf(result)).toStrictEqual({
+      code: 'EXTERNAL_API_ERROR',
+      message: 'Figma could not render these nodes. Try fewer nodes, a smaller scale or another format.',
+    })
+  })
+
   it.for<[number, string, { message: string; code: string }]>([
     [
       403,
