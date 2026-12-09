@@ -213,31 +213,86 @@ describe('[rest] Reading tools - over a Figma stand-in', () => {
   })
 
   it.for<[string, number, string]>([
-    ['an invalid token', 401, 'Invalid token'],
-    ['an expired token', 403, 'Token expired'],
-  ])(
-    'should turn %s into the sign-in error that names figma_login and the bridge token apart',
-    async ([, status, err]) => {
-      // Arrange
-      const { client, standIn, signIn } = await connectReader()
-      standIn.queue.push({ status, body: { status, err } })
+    ['an invalid token', 401, `Invalid token ${TOKEN}`],
+    ['an expired token', 403, `Token expired: ${TOKEN}`],
+  ])('should turn %s into the sign-in error that names figma_login, never quoting Figma', async ([, status, err]) => {
+    // Arrange - Figma's reply quotes the token
+    const { client, standIn, signIn } = await connectReader()
+    standIn.queue.push({ status, body: { status, err } })
 
-      // Act
-      const result = await client.callTool({ name: 'figma_inspect', arguments: { file: FILE_KEY, node: '2:1' } })
+    // Act
+    const result = await client.callTool({ name: 'figma_inspect', arguments: { file: FILE_KEY, node: '2:1' } })
 
-      // Assert
-      const problem =
-        `Figma rejected the personal access token figma_outline, figma_inspect and figma_render use (${err}), not the ` +
-        'bridge token the Figma plugin asks for.'
+    // Assert
+    const problem =
+      `Figma rejected the personal access token figma_outline, figma_inspect and figma_render use (HTTP ${status}), ` +
+      'not the bridge token the Figma plugin asks for.'
 
-      const { message } = signIn.required('AUTH_INVALID', {}, problem)
+    const { message } = signIn.required('AUTH_INVALID', {}, problem)
 
-      expect(errorOf(result)).toStrictEqual({ code: 'AUTH_INVALID', message })
-      expect(message).toContain('call figma_login')
-      expect(message).toContain('report BLOCKED')
-      expect(message).not.toContain(TOKEN)
-    }
-  )
+    expect(errorOf(result)).toStrictEqual({ code: 'AUTH_INVALID', message })
+    expect(message).toContain('call figma_login')
+    expect(message).toContain('report BLOCKED')
+    expect(message).not.toContain(TOKEN)
+  })
+
+  it.for<[number, string, { message: string; code: string }]>([
+    [
+      403,
+      'Forbidden',
+      {
+        code: 'FORBIDDEN',
+        message:
+          `Figma denied access to /v1/files/${FILE_KEY}/nodes (HTTP 403). The token's account must be able to open ` +
+          'the file, and the token needs the file_content:read and file_metadata:read scopes.',
+      },
+    ],
+    [
+      404,
+      `Not found with ${TOKEN}`,
+      {
+        code: 'NOT_FOUND',
+        message:
+          `Figma found nothing for /v1/files/${FILE_KEY}/nodes (HTTP 404). Check the file key and node id (node ids ` +
+          'look like 123:456).',
+      },
+    ],
+    [
+      400,
+      `Bad request from ${TOKEN}`,
+      {
+        code: 'VALIDATION_ERROR',
+        message:
+          `Figma rejected /v1/files/${FILE_KEY}/nodes as a bad request (HTTP 400). Check the file key, the node ids ` +
+          'and the arguments.',
+      },
+    ],
+    [
+      400,
+      'File type not supported by this endpoint',
+      {
+        code: 'VALIDATION_ERROR',
+        message:
+          `Figma's REST API does not serve this file type (HTTP 400 for /v1/files/${FILE_KEY}/nodes): it reads ` +
+          'design files, not Figma Slides decks.',
+      },
+    ],
+    [
+      500,
+      `Internal error for ${TOKEN}`,
+      { code: 'EXTERNAL_API_ERROR', message: `Figma API returned HTTP 500 for /v1/files/${FILE_KEY}/nodes.` },
+    ],
+  ])('should answer HTTP %i with fixed advice, never with what Figma said', async ([status, err, expected]) => {
+    // Arrange - Figma's reply, which can quote the token
+    const { client, standIn } = await connectReader()
+    standIn.queue.push({ status, body: { status, err } })
+
+    // Act
+    const result = await client.callTool({ name: 'figma_inspect', arguments: { file: FILE_KEY, node: '2:1' } })
+
+    // Assert
+    expect(errorOf(result)).toStrictEqual(expected)
+  })
 
   it('should sit out a short Retry-After once and then answer', async () => {
     // Arrange

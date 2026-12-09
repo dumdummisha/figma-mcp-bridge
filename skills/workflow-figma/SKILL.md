@@ -95,7 +95,7 @@ Never take a hex value, font or piece of copy from a vision answer when inspect 
 - **Auth.** `AUTH_MISSING` or `AUTH_INVALID` means the personal access token is absent, expired or missing a scope the tools need: stop, and sign in again as Setup says (`figma_login` with the human present, BLOCKED in a worker). `FORBIDDEN` means the token's account cannot open that file, or the token lacks a file scope.
 - **Not found.** Node ids come from outline output or the URL; a typo returns `NOT_FOUND`.
 - **Render limits.** At most 50 nodes per call; `includeImages` and `describe` need png or jpg. A node Figma cannot render (empty or invisible) is listed as failed without failing the rest.
-- **Slides files.** A `figma.com/slides/...` link fails with `File type not supported by this endpoint`: the REST API serves design files only, and no endpoint writes file content at all (its write scopes are comments, dev resources, webhooks and, on Enterprise, variables). See Figma Slides and Editing below.
+- **Slides files.** A `figma.com/slides/...` link fails with `VALIDATION_ERROR`, saying the REST API does not serve this file type: it serves design files only, and no endpoint writes file content at all (its write scopes are comments, dev resources, webhooks and, on Enterprise, variables). See Figma Slides and Editing below.
 
 ## Figma Slides and Editing
 

@@ -8,7 +8,6 @@ import {
   type IStoredSignIn,
   PRIVATE_DIRECTORY_MODE,
   PublicToolError,
-  REDACTED,
   sleep,
   statusErrorCode,
   ToolError,
@@ -34,7 +33,8 @@ import {
 const BYTES_PER_MEGABYTE = 1024 * 1024
 const MILLISECONDS_PER_SECOND = 1000
 const SECONDS_PER_HOUR = 3600
-// The desktop module's cache file name length: 16 hex characters of the URL's SHA-1.
+// The desktop module's cache file name length, 16 hex characters. They are a SHA-256 over the token and the URL, so an
+// entry belongs to the credential that fetched it and its name reveals neither.
 const CACHE_KEY_LENGTH = 16
 // A file key no file has. With the file scopes, Figma answers it 404 (seen). That it refuses a token without them with
 // 403 first is assumed, not yet seen: if it answers 404 instead, the check passes and only proves Figma knows the token.
@@ -90,7 +90,11 @@ export class FigmaApi {
       scale: String(scale),
     })
 
-    return JSON.parse(await this.fetchText(url, options, `render of ${ids.length} node(s)`)) as IFigmaImagesResponse
+    const token = await this.options.signIn.read(options.signal)
+
+    return JSON.parse(
+      await this.fetchText(url, token, options, `render of ${ids.length} node(s)`)
+    ) as IFigmaImagesResponse
   }
 
   // Renders come from pre-signed storage URLs, which must never receive the token.
@@ -116,22 +120,29 @@ export class FigmaApi {
     options: IRequestOptions
   ): Promise<IApiResult<TData>> => {
     const url = buildUrl(this.options.baseUrl, path, params)
-    const cacheKey = createHash('sha1').update(url).digest('hex').slice(0, CACHE_KEY_LENGTH)
+    // Read before the cache, so a logout or a new sign-in is never answered from what another credential fetched.
+    const token = await this.options.signIn.read(options.signal)
+    const cacheKey = createHash('sha256').update(`${token}\n${url}`).digest('hex').slice(0, CACHE_KEY_LENGTH)
     const rawPath = join(this.options.cacheDirectory(), fileKey, 'api', `${cacheKey}.json`)
 
     if (!options.shouldRefresh && isFresh(rawPath)) {
       return { data: JSON.parse(await readFile(rawPath, 'utf-8')) as TData, rawPath }
     }
 
-    const text = await this.fetchText(url, options, path)
+    const text = await this.fetchText(url, token, options, path)
     mkdirSync(dirname(rawPath), { recursive: true, mode: PRIVATE_DIRECTORY_MODE })
     await writeFile(rawPath, text)
 
     return { data: JSON.parse(text) as TData, rawPath }
   }
 
-  private readonly fetchText = async (url: string, options: IRequestOptions, label: string): Promise<string> => {
-    const response = await this.send(url, options, false)
+  private readonly fetchText = async (
+    url: string,
+    token: string,
+    options: IRequestOptions,
+    label: string
+  ): Promise<string> => {
+    const response = await this.send(url, token, options, false)
 
     if (!response.ok) {
       throw await toResponseError(response, label, (problem) =>
@@ -142,9 +153,12 @@ export class FigmaApi {
     return readCapped(response, label)
   }
 
-  private readonly send = async (url: string, options: IRequestOptions, hasRetried: boolean): Promise<Response> => {
-    const token = await this.options.signIn.read(options.signal)
-
+  private readonly send = async (
+    url: string,
+    token: string,
+    options: IRequestOptions,
+    hasRetried: boolean
+  ): Promise<Response> => {
     // fetch keeps a custom header on a redirect to another origin, so a request carrying the token follows none.
 
     const response = await fetchWithDeadline(
@@ -164,14 +178,14 @@ export class FigmaApi {
     await response.body?.cancel()
     await sleep(waitSeconds * MILLISECONDS_PER_SECOND)
 
-    return this.send(url, options, true)
+    return this.send(url, token, options, true)
   }
 }
 
 // Checks a token, a pasted one before the sign-in stores it and the stored one when its status is asked for: Figma must
 // let it read file metadata and file content. Each check asks for a file that does not exist, so a 404 is the answer a
-// usable token gets. Nothing is retried or cached. The sign-in shows these messages to the agent, so Figma's reply is
-// quoted with the token itself hidden.
+// usable token gets. Nothing is retried or cached. Figma's reply can quote the token, so the messages carry only the
+// status.
 export const verifyToken = async (baseUrl: string, token: string, signal: AbortSignal): Promise<void> => {
   for (const path of [`/v1/files/${NO_FILE_KEY}/meta`, `/v1/files/${NO_FILE_KEY}?depth=1`]) {
     await fetchWithDeadline(
@@ -183,17 +197,17 @@ export const verifyToken = async (baseUrl: string, token: string, signal: AbortS
           return
         }
 
-        const detail = (await readErrorDetail(response)).replaceAll(token, REDACTED)
+        await response.body?.cancel()
 
         if (response.status === 401 || response.status === 403) {
           throw new PublicToolError(
-            `Figma refused the token: ${detail}. A token needs the ${TOKEN_SCOPES_TEXT} scopes.`,
+            `Figma refused the token (HTTP ${response.status}). A token needs the ${TOKEN_SCOPES_TEXT} scopes.`,
             'AUTH_INVALID'
           )
         }
 
         throw new PublicToolError(
-          `Figma answered HTTP ${response.status} to the token check: ${detail}.`,
+          `Figma answered HTTP ${response.status} to the token check.`,
           statusErrorCode(response.status)
         )
       }
@@ -210,45 +224,56 @@ const buildUrl = (baseUrl: string, path: string, params: Record<string, string>)
 
 const isFresh = (path: string): boolean => existsSync(path) && Date.now() - statSync(path).mtimeMs < API_CACHE_TTL_MS
 
-// An invalid token answers 401, an expired one 403 naming the token; both become the sign-in's error, which `rejected`
-// builds.
+// Figma's error text can quote the token, so it only classifies the error and no message carries it. An invalid token
+// answers 401, an expired one 403 naming the token; both become the sign-in's error, which `rejected` builds.
 const toResponseError = async (
   response: Response,
   label: string,
   rejected: (problem: string) => ToolError
 ): Promise<ToolError> => {
   const detail = await readErrorDetail(response)
+  const { status } = response
 
-  switch (response.status) {
-    case 429:
-      return new ToolError(describeRateLimit(response, label), 'RATE_LIMITED')
-    case 401:
-      return rejected(tokenRejected(detail))
+  if (status === 429) {
+    return new ToolError(describeRateLimit(response, label), 'RATE_LIMITED')
+  }
+
+  if (status === 401 || (status === 403 && /token/iu.test(detail))) {
+    return rejected(
+      `Figma rejected the personal access token figma_outline, figma_inspect and figma_render use (HTTP ${status}), ` +
+        'not the bridge token the Figma plugin asks for.'
+    )
+  }
+
+  if (/file type not supported/iu.test(detail)) {
+    return new ToolError(
+      `Figma's REST API does not serve this file type (HTTP ${status} for ${label}): it reads design files, not Figma ` +
+        'Slides decks.',
+      'VALIDATION_ERROR'
+    )
+  }
+
+  switch (status) {
     case 403:
-      if (/token/iu.test(detail)) {
-        return rejected(tokenRejected(detail))
-      }
-
       return new ToolError(
-        `Figma denied access to ${label} (${detail}). The token's account must be able to open the file, ` +
-          `and the token needs the ${TOKEN_SCOPES_TEXT} scopes.`,
+        `Figma denied access to ${label} (HTTP 403). The token's account must be able to open the file, and the token ` +
+          `needs the ${TOKEN_SCOPES_TEXT} scopes.`,
         'FORBIDDEN'
       )
     case 404:
       return new ToolError(
-        `Figma found nothing for ${label} (${detail}). Check the file key and node id (node ids look like 123:456).`,
+        `Figma found nothing for ${label} (HTTP 404). Check the file key and node id (node ids look like 123:456).`,
         'NOT_FOUND'
       )
     case 400:
-      return new ToolError(`Figma rejected ${label}: ${detail}`, 'VALIDATION_ERROR')
+      return new ToolError(
+        `Figma rejected ${label} as a bad request (HTTP 400). Check the file key, the node ids and the arguments.`,
+        'VALIDATION_ERROR'
+      )
     default:
-      return new ToolError(`Figma API returned HTTP ${response.status} for ${label}: ${detail}`, 'EXTERNAL_API_ERROR')
+      return new ToolError(`Figma API returned HTTP ${status} for ${label}.`, 'EXTERNAL_API_ERROR')
   }
 }
-
-const tokenRejected = (detail: string): string =>
-  `Figma rejected the personal access token figma_outline, figma_inspect and figma_render use (${detail}), not the ` +
-  'bridge token the Figma plugin asks for.'
 
 const readCapped = async (response: Response, label: string): Promise<string> => {
   if (response.body === null) {

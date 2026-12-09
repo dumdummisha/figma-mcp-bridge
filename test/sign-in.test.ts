@@ -5,7 +5,7 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { type IStoredSignIn, REDACTED } from '@dumdummisha/mcp-kit'
+import { type IStoredSignIn } from '@dumdummisha/mcp-kit'
 import { connectInMemory, mockOpeningBrowser, submitSecretPage } from '@dumdummisha/mcp-kit/testing'
 import { type Client } from '@modelcontextprotocol/client'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -18,8 +18,9 @@ import { figmaSignIn, TOKEN_PAGE } from '../src/rest/sign-in.js'
 import { createServer } from '../src/server.js'
 import { FILE_KEY, type IFigmaStandIn, type IStandInResponse, startFigmaStandIn } from './figma-stand-in.js'
 
-// The token the human pastes; no tool result may carry it.
+// The token the human pastes; no tool result may carry it. A second account's token replaces it in the cache tests.
 const PASTED_TOKEN = 'figd_pasted-7c41d2'
+const OTHER_TOKEN = 'figd_other-account-93be0f'
 const NO_FILE = '0000000000000000000000'
 const PROBES = [`/v1/files/${NO_FILE}/meta`, `/v1/files/${NO_FILE}`]
 
@@ -154,17 +155,17 @@ describe('[sign-in] Figma personal access token', () => {
       [
         'an unknown token',
         { status: 401, body: { status: 401, err: 'Invalid token' } },
-        `Figma refused the token: Invalid token. ${SCOPES}`,
+        `Figma refused the token (HTTP 401). ${SCOPES}`,
       ],
       [
         'a token without a file scope',
         { status: 403, body: { error: true, status: 403, message: 'Invalid scope: ["file_metadata:read"]' } },
-        `Figma refused the token: Invalid scope: ["file_metadata:read"]. ${SCOPES}`,
+        `Figma refused the token (HTTP 403). ${SCOPES}`,
       ],
       [
         'a token whose refusal quotes it',
         { status: 401, body: { status: 401, err: `Invalid token ${PASTED_TOKEN}` } },
-        `Figma refused the token: Invalid token ${REDACTED}. ${SCOPES}`,
+        `Figma refused the token (HTTP 401). ${SCOPES}`,
       ],
     ])('should refuse %s with what Figma said, and store nothing', async ([, refusal, outcome]) => {
       // Arrange
@@ -258,6 +259,55 @@ describe('[sign-in] Figma personal access token', () => {
 
       expect(status).toMatchObject({ credential: { state: 'missing' } })
       expect(server.results.filter((text) => text.includes(PASTED_TOKEN))).toStrictEqual([])
+    })
+  })
+
+  describe('the cache', () => {
+    it('should not answer a warm read after a logout', async () => {
+      // Arrange - an outline cached by the signed-in token
+      const browser = mockOpeningBrowser(onTestFinished)
+      const server = await connectSignedIn()
+      await signInWith(server, browser, PASTED_TOKEN)
+      await server.call('figma_outline', { file: FILE_KEY })
+      await server.call('figma_logout')
+      const asked = server.standIn.requests.length
+
+      // Act
+      const outline = await server.call('figma_outline', { file: FILE_KEY })
+
+      // Assert
+      const { message } = server.signIn.required('AUTH_MISSING', {}, 'No Figma personal access token is stored.')
+
+      expect(outline).toStrictEqual({
+        isError: true,
+        text: JSON.stringify({ error: { message, code: 'AUTH_MISSING' } }),
+      })
+      expect(server.standIn.requests).toHaveLength(asked)
+    })
+
+    it("should ask Figma again with another account's token, which cannot open the file", async () => {
+      // Arrange - an outline cached by one account, then a sign-in with another
+      const browser = mockOpeningBrowser(onTestFinished)
+      const server = await connectSignedIn()
+      await signInWith(server, browser, PASTED_TOKEN)
+      await server.call('figma_outline', { file: FILE_KEY })
+      const { attempt } = bodyOf<{ attempt: IAttempt }>((await server.call('figma_login')).text)
+      await submitSecretPage(await readFile(browser.opened[1] ?? '', 'utf8'), OTHER_TOKEN)
+      await settled(server.call, attempt.attemptId)
+      const asked = server.standIn.requests.length
+      const notFound = { status: 404, body: { status: 404, err: 'Not found' } }
+      server.standIn.queue.push(notFound, notFound)
+
+      // Act
+      const outline = await server.call('figma_outline', { file: FILE_KEY })
+
+      // Assert
+      const fresh = server.standIn.requests.slice(asked)
+
+      expect(outline.isError).toBe(true)
+      expect(bodyOf<{ error: { code: string } }>(outline.text).error.code).toBe('NOT_FOUND')
+      expect(fresh.map(({ token }) => token)).toStrictEqual(fresh.map(() => OTHER_TOKEN))
+      expect(fresh.length).toBeGreaterThan(0)
     })
   })
 })
