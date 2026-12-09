@@ -13,13 +13,13 @@ misha-figma has two ways into a file, each with its own prerequisite:
 
 | Tools                                            | Reach the file through                        | Need                                                                            |
 | ------------------------------------------------ | --------------------------------------------- | ------------------------------------------------------------------------------- |
-| `figma_outline`, `figma_inspect`, `figma_render` | Figma's REST API, by URL or file key          | A Figma personal access token stored with the `login` subcommand                |
+| `figma_outline`, `figma_inspect`, `figma_render` | Figma's REST API, by URL or file key          | A Figma personal access token, stored through `figma_login`                     |
 | `figma_run_script`, `figma_export_png`           | The plugin, in a file open in the desktop app | The Figma desktop app with the plugin running in the file, and the bridge token |
-| `figma_status`                                   | Neither: it reports the state of both         | Nothing; call it any time                                                       |
+| `figma_status`                                   | Neither: it reports the bridge's state        | Nothing; call it any time                                                       |
 
-- Read through REST for anything a design question needs: finding a screen, exact copy, colors, fonts and layout, images of screens. It works on any design file the token's account can open (not Slides decks), with no app running, and its results are cached. The `workflow-figma` guide (`skill://workflow-figma/SKILL.md`) has its recipes.
+- Read through REST for anything a design question needs: finding a screen, exact copy, colors, fonts and layout, images of screens. It works on any design file the token's account can open (not Slides decks), with no app running, and its results are cached. The `workflow-figma` skill has its recipes and the token's sign-in.
 - Use the plugin to change a file (no REST endpoint writes file content), or to read what the REST tools do not return: variables (Figma's variables REST API serves Enterprise plans only), anything else only the Plugin API exposes, or a file the token's account cannot open. Read before you write with a read-only script.
-- A REST tool that fails with `AUTH_MISSING` or `AUTH_INVALID` is about the personal access token; a plugin tool that fails with "No Figma file is connected" or a bridge-token error is about the desktop app and the plugin. Neither fixes the other. `figma_status` reports both: the bridge state and `personalAccessToken` (`stored`, `missing` with the login command, or `unusable` with the reason).
+- A REST tool that fails with `AUTH_MISSING` or `AUTH_INVALID` is about the personal access token; a plugin tool that fails with "No Figma file is connected" or a bridge-token error is about the desktop app and the plugin. Neither fixes the other. `figma_status` reports the bridge; `figma_auth_status` reports the token, and with the human present `figma_login` stores a new one (a worker reports BLOCKED).
 
 ## Workflow
 
@@ -80,19 +80,19 @@ So set `timeoutSeconds` below your client's limit, so the bridge reports the tim
 
 ## figma_status States
 
-The result is JSON with `role`, `bridgeTokenFile`, `personalAccessToken` and, by state, `port`, `sessions`, `lastError` and `next` (what to do).
+The result is JSON with `role`, `bridgeTokenFile` and, by state, `port`, `sessions`, `lastError` and `next` (what to do).
 
 - `starting`: the token is loading. Call again in a moment.
 - `connecting`: joining or starting the hub, retried every second. When it persists with a `lastError`, port 38547 is held by something that is not a hub with this session's token: a session started before the bridge was updated, or another program (`lsof -nP -iTCP:38547` names it). Tell the user; running the plugin does not fix it.
 - `hub` or `agent` without `sessions`: no file is connected. Ask the user to run Plugins › Development › Figma MCP Bridge in the file, in the desktop app, and leave its window open (collapsing is fine).
 - `hub` or `agent` with `sessions`: ready. The role only says which process holds the port.
-- An error result "The bridge could not load its token: ...", with `personalAccessToken` beside it: every plugin tool returns it until the token is fixed and the session restarted. See Token. The REST tools keep working.
+- An error result "The bridge could not load its token: ...": every plugin tool returns it until the token is fixed and the session restarted. See Token. The REST tools keep working.
 
 A file missing from `sessions` has its plugin window closed or showing a token problem.
 
 ## Token
 
-This section is about the bridge token, which only the plugin tools use. The REST tools' personal access token is a different one, in `~/.misha-figma/personal-access-token`.
+This section is about the bridge token, which only the plugin tools use. The REST tools' personal access token is a different one, which `figma_login` stores (see the `workflow-figma` skill).
 
 - The bridge token is in `~/.figma-mcp-bridge/token` (`bridgeTokenFile`), created at the first start (mode 0600, folder 0700). The user pastes it into the plugin window once; the plugin keeps it.
 - When the window says "Token needed", "Token rejected" or "Not a bridge token", the user pastes the token there (on macOS, `pbcopy < ~/.figma-mcp-bridge/token` copies it). Do not print the token or return it: whoever knows it can send the plugin commands.

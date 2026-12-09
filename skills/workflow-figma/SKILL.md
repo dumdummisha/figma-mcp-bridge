@@ -18,7 +18,13 @@ Three tools read Figma through its REST API with a personal access token. They a
 
 ## Setup
 
-- **Token.** The user creates a personal access token in Figma (Settings > Security > Personal access tokens) with the `file_content:read` and `file_metadata:read` scopes, then runs the server's `login` subcommand in a real terminal (`node <path to misha-figma>/dist/cli.js login`; a missing-token error prints the exact command) and pastes the token. Figma checks it before it is stored in `~/.misha-figma/personal-access-token`, and the tools read it on every call, so no restart is needed. It is a different token from the bridge token in `~/.figma-mcp-bridge/token` that the Figma plugin asks for: these three tools need neither the plugin nor the Figma desktop app. `figma_status` reports whether it is stored (`personalAccessToken`). Tokens expire after at most 90 days; an invalid or expired one fails with `AUTH_INVALID`.
+- **Token.** The three tools need a Figma personal access token with the `file_content:read` and `file_metadata:read` scopes. A missing or refused token fails with `AUTH_MISSING` or `AUTH_INVALID`, and the error says the same as this:
+  - With the human present, call `figma_login`. It returns at once with an `attemptId` and what the human does: create a token in Figma (Settings > Security > Personal access tokens) and paste it into the page that opened in the browser. Never ask for the token in the chat. Then call `figma_auth_status` with the `attemptId` until the attempt is no longer `pending`.
+  - A worker without the human never calls `figma_login`: it stops and reports BLOCKED, naming `figma_login` as the human's step.
+  - A `refused` or `failed` attempt says why: Figma refused the token or a scope is missing, or the pasted value was the bridge token or held a space. Tell the human, and call `figma_login` again for a new attempt. `figma_login_cancel` with the `attemptId` ends an attempt the human abandons.
+
+  Figma checks the token before it is stored, and the tools read it on every call, so no restart is needed. `figma_auth_status` with `checkCredential: true` says whether the stored token still works; `figma_logout` forgets it and says where to revoke it. It is a different token from the bridge token in `~/.figma-mcp-bridge/token` that the Figma plugin asks for: these three tools need neither the plugin nor the Figma desktop app. Tokens expire after at most 90 days; an invalid or expired one fails with `AUTH_INVALID`.
+
 - **Aliases (optional).** A project can name its files in `.opencode/config/figma.json`, in the folder the MCP client starts the server in, so calls stay short:
 
   ```json
@@ -86,14 +92,14 @@ Never take a hex value, font or piece of copy from a vision answer when inspect 
 
 - **Too large.** Every API response is capped at 30 MB (render downloads are not); a whole page fetched at full depth reached ~89 MB. `figma_inspect` refuses pages and sections, but only after fetching the node whole, so inspecting a large page can hit the cap first. Outline the page and target a section or screen.
 - **Rate limits.** File, node and image reads share Figma's strictest tier (roughly 10-20 per minute below Enterprise). A short `Retry-After` is waited out once; a long one fails with `RATE_LIMITED`, the plan tier and whether the seat is View/Collab ("low"). Cached results stay usable; do not pass `shouldRefresh` while rate limited.
-- **Auth.** `AUTH_MISSING` or `AUTH_INVALID` means the personal access token is absent, expired or missing a scope the tools need: stop and give the user the setup steps from the error. `FORBIDDEN` means the token's account cannot open that file, or the token lacks a file scope.
+- **Auth.** `AUTH_MISSING` or `AUTH_INVALID` means the personal access token is absent, expired or missing a scope the tools need: stop, and sign in again as Setup says (`figma_login` with the human present, BLOCKED in a worker). `FORBIDDEN` means the token's account cannot open that file, or the token lacks a file scope.
 - **Not found.** Node ids come from outline output or the URL; a typo returns `NOT_FOUND`.
 - **Render limits.** At most 50 nodes per call; `includeImages` and `describe` need png or jpg. A node Figma cannot render (empty or invisible) is listed as failed without failing the rest.
 - **Slides files.** A `figma.com/slides/...` link fails with `File type not supported by this endpoint`: the REST API serves design files only, and no endpoint writes file content at all (its write scopes are comments, dev resources, webhooks and, on Enterprise, variables). See Figma Slides and Editing below.
 
 ## Figma Slides and Editing
 
-Changing a design file open in the Figma desktop app goes through this server's `figma_run_script` and `figma_export_png`, with the Figma MCP Bridge plugin running in the file (the `figma-bridge` guide, `skill://figma-bridge/SKILL.md`). Reading a Slides deck, and working in a file in the browser, needs browser tooling this server does not have: the `tab_*` tools, under `workflow-macos-automation` (its Canvas Apps in the Browser section has the procedure: thumbnails and panels by ref, the canvas by `tab_screenshot` and point clicks, text by `tab_type` without a ref).
+Changing a design file open in the Figma desktop app goes through this server's `figma_run_script` and `figma_export_png`, with the Figma MCP Bridge plugin running in the file (the `figma-bridge` skill). Reading a Slides deck, and working in a file in the browser, needs browser tooling this server does not have: the `tab_*` tools, under `workflow-macos-automation` (its Canvas Apps in the Browser section has the procedure: thumbnails and panels by ref, the canvas by `tab_screenshot` and point clicks, text by `tab_type` without a ref).
 
 - Find the deck's tab with `tab_list`; the slide thumbnails in the left panel are DOM buttons ("Slide 6"), and right-clicking one opens a menu with Duplicate. A duplicate lands right after its slide, so new slides in a given order need no thumbnail drags.
 - Find a slide by its title in a screenshot, not by its number: colleagues edit decks live (their avatars show in the top right), and a slide's number shifts when one is added above it.
