@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto'
+
 import { z } from 'zod'
 
 // The plugin's manifest lists exactly this port in `networkAccess.devAllowedDomains`, so it is a contract between
@@ -80,7 +82,21 @@ export const HubToAgentSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('sessions'), id: z.uuid(), sessions: z.array(SessionInfoSchema) }),
 ])
 
+// The size of the largest message a command crosses a socket in: an agent's request to the hub, which carries the
+// session and the timeout besides the command (the hub's request to a plugin carries neither).
+export const requestMessageBytes = (session: string | null, command: Command, timeoutMs: number): number =>
+  Buffer.byteLength(
+    JSON.stringify({
+      type: 'request',
+      id: randomUUID(),
+      session,
+      command,
+      timeoutMs,
+    } satisfies z.infer<typeof AgentMessageSchema>)
+  )
+
 export type BridgeFile = z.infer<typeof FileSchema>
 export type Command = z.infer<typeof CommandSchema>
 export type CommandResult = z.infer<typeof ResultSchema>
+export type CommandFailure = Extract<CommandResult, { ok: false }>
 export type SessionInfo = z.infer<typeof SessionInfoSchema>

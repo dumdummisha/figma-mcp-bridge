@@ -1,4 +1,7 @@
 import { readFileSync } from 'node:fs'
+import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { MAX_LINE_BYTES } from '@dumdummisha/mcp-kit'
@@ -8,7 +11,7 @@ import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node'
 import { afterEach, describe, expect, it } from 'vitest'
 
 import { Bridge, type BridgeStatus } from '../src/bridge.js'
-import { BRIDGE_PORT, type Command, type CommandResult } from '../src/protocol.js'
+import { BRIDGE_PORT, type Command, type CommandResult, MAX_MESSAGE_BYTES } from '../src/protocol.js'
 import { FigmaApi } from '../src/rest/api.js'
 import { FigmaFiles } from '../src/rest/files.js'
 import { figmaSignIn } from '../src/rest/sign-in.js'
@@ -37,6 +40,13 @@ const FILES = new FigmaFiles({
   workingDirectory: '/nonexistent',
   cacheDirectory: () => '/nonexistent',
 })
+
+// A 1 x 1 PNG, as the plugin's exportAsync returns one, base64-encoded.
+const PNG_BASE64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+
+const PNG_SIGNATURE = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+
+const NOT_SENT = 'The command was not sent to Figma.'
 
 const cleanups: (() => Promise<void>)[] = []
 
@@ -74,6 +84,14 @@ const connect = (
     { mode, sent }
   )
 
+// A temporary folder of the test's own, removed after it.
+const scratch = async (): Promise<string> => {
+  const directory = await mkdtemp(join(tmpdir(), 'misha-figma-server-'))
+  cleanups.push(() => rm(directory, { recursive: true, force: true }))
+
+  return directory
+}
+
 // A JSON result or domain error is exactly one text block.
 const parseText = (result: Awaited<ReturnType<Client['callTool']>>): { error: { message: string } } => {
   expect(result.content).toStrictEqual([{ type: 'text', text: expect.any(String) }])
@@ -106,7 +124,7 @@ describe('createServer', () => {
     expect(tools.map((tool) => [tool.name, tool.annotations])).toStrictEqual([
       ['figma_status', { readOnlyHint: true, openWorldHint: false }],
       ['figma_run_script', { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }],
-      ['figma_export_png', { readOnlyHint: true, openWorldHint: false }],
+      ['figma_export_png', { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }],
       ['figma_outline', { readOnlyHint: true, openWorldHint: true }],
       ['figma_inspect', { readOnlyHint: true, openWorldHint: true }],
       ['figma_render', { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }],
@@ -184,6 +202,121 @@ describe('createServer', () => {
     expect(requests).toEqual([{ session: 'file-1', command: { kind: 'run', code: 'return 1' }, timeoutMs: 1235 }])
     expect(result.isError).toBe(false)
     expect(parseText(result)).toStrictEqual({ value: { id: '1:2' }, logs: ['hello'] })
+  })
+
+  it('runs the script a codeFile holds, read when the call arrives', async () => {
+    // Arrange
+    const { bridge, requests } = fakeBridge({ ok: true, value: 2, logs: [] })
+    const client = await connect(bridge)
+    const codeFile = join(await scratch(), 'script.js')
+    await writeFile(codeFile, 'return 1')
+    await client.callTool({ name: 'figma_run_script', arguments: { codeFile, timeoutSeconds: 1 } })
+    await writeFile(codeFile, 'return 2')
+
+    // Act
+    const result = await client.callTool({ name: 'figma_run_script', arguments: { codeFile, timeoutSeconds: 1 } })
+
+    // Assert
+    expect(requests.map((request) => request.command)).toStrictEqual([
+      { kind: 'run', code: 'return 1' },
+      { kind: 'run', code: 'return 2' },
+    ])
+    expect(parseText(result)).toStrictEqual({ value: 2, logs: [] })
+  })
+
+  it.for<[string, Record<string, string>]>([
+    ['both', { code: 'return 1', codeFile: '/tmp/script.js' }],
+    ['neither', {}],
+  ])('refuses %s of code and codeFile without reaching the bridge', async ([, script]) => {
+    const { bridge, requests } = fakeBridge({ ok: true, value: null, logs: [] })
+    const client = await connect(bridge)
+
+    const result = await client.callTool({ name: 'figma_run_script', arguments: { ...script, timeoutSeconds: 1 } })
+
+    expect(result.isError).toBe(true)
+    expect(parseText(result)).toStrictEqual({
+      error: { message: `Pass exactly one of code and codeFile. ${NOT_SENT}` },
+      logs: [],
+    })
+    expect(requests).toStrictEqual([])
+  })
+
+  it.for<[string, (directory: string) => Promise<{ path: string; reason: string }>]>([
+    ['a relative path', () => Promise.resolve({ path: 'script.js', reason: 'is not an absolute path' })],
+    [
+      'a missing file',
+      (directory) => {
+        const path = join(directory, 'missing.js')
+
+        return Promise.resolve({ path, reason: `cannot be read: ENOENT: no such file or directory, stat '${path}'` })
+      },
+    ],
+    ['a directory', (directory) => Promise.resolve({ path: directory, reason: 'is not a regular file' })],
+    [
+      'an empty file',
+      async (directory) => {
+        const path = join(directory, 'empty.js')
+        await writeFile(path, '')
+
+        return { path, reason: 'is empty' }
+      },
+    ],
+    [
+      'a file larger than one bridge message',
+      async (directory) => {
+        const path = join(directory, 'large.js')
+        await writeFile(path, '')
+        await truncate(path, MAX_MESSAGE_BYTES + 1)
+
+        return {
+          path,
+          reason: `is ${MAX_MESSAGE_BYTES + 1} bytes, more than the ${MAX_MESSAGE_BYTES} one bridge message carries`,
+        }
+      },
+    ],
+    [
+      'a file whose escaped script outgrows one bridge message',
+      async (directory) => {
+        // Each quote doubles in JSON, so half a message of them fits on disk but not in the request.
+        const path = join(directory, 'quotes.js')
+        await writeFile(path, '"'.repeat(MAX_MESSAGE_BYTES / 2 + 1))
+
+        return {
+          path,
+          reason: expect.stringMatching(
+            new RegExp(`^makes a message of \\d+ bytes, more than the ${MAX_MESSAGE_BYTES} one bridge message carries$`)
+          ),
+        }
+      },
+    ],
+    [
+      'a file that is not UTF-8',
+      async (directory) => {
+        const path = join(directory, 'latin1.js')
+        await writeFile(path, Buffer.from('return "caf\xe9"', 'latin1'))
+
+        return { path, reason: 'is not valid UTF-8' }
+      },
+    ],
+  ])('refuses %s as codeFile without reaching the bridge or echoing its content', async ([, arrange]) => {
+    // Arrange
+    const { bridge, requests } = fakeBridge({ ok: true, value: null, logs: [] })
+    const client = await connect(bridge)
+    const { path, reason } = await arrange(await scratch())
+
+    // Act
+    const result = await client.callTool({ name: 'figma_run_script', arguments: { codeFile: path, timeoutSeconds: 1 } })
+
+    // Assert
+    const { message } = parseText(result).error
+
+    expect(result.isError).toBe(true)
+    expect(message.startsWith(`The script file ${path} `)).toBe(true)
+    expect(message.endsWith(`. ${NOT_SENT}`)).toBe(true)
+    expect(message.slice(`The script file ${path} `.length, -`. ${NOT_SENT}`.length)).toStrictEqual(reason)
+    expect(message).not.toContain('return')
+    expect(message).not.toContain('""')
+    expect(requests).toStrictEqual([])
   })
 
   it('returns a failed script as an error result with its logs', async () => {
@@ -370,7 +503,7 @@ describe('createServer', () => {
         request: () =>
           Promise.resolve({ ok: true, value: { base64: 'A'.repeat(MAX_LINE_BYTES), width: 1, height: 1 }, logs: [] }),
       },
-      'The PNG is too large for one MCP response: export the node at a smaller scale.',
+      'The PNG is too large for one MCP response: export the node at a smaller scale, or pass outFile.',
     ],
   ])('replaces an oversized %s with its advice', async ([, name, override, advice]) => {
     const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
@@ -419,5 +552,73 @@ describe('createServer', () => {
       { type: 'image', data: 'iVBO', mimeType: 'image/png' },
       { type: 'text', text: 'Node 1:2 at scale 2: 20 × 10 px' },
     ])
+  })
+
+  it('writes an export to outFile, creating its folders, and returns its size without the image', async () => {
+    // Arrange
+    const { bridge, requests } = fakeBridge({ ok: true, value: { base64: PNG_BASE64, width: 1, height: 1 }, logs: [] })
+    const client = await connect(bridge)
+    const directory = await scratch()
+    const outFile = join(directory, 'frames', 'hero.png')
+
+    // Act
+    const result = await client.callTool({
+      name: 'figma_export_png',
+      arguments: { nodeId: '1:2', scale: 2, outFile, timeoutSeconds: 5 },
+    })
+
+    // Assert
+    const png = await readFile(outFile)
+
+    expect(requests).toEqual([{ session: null, command: { kind: 'export', nodeId: '1:2', scale: 2 }, timeoutMs: 5000 }])
+    expect(result.content).toStrictEqual([
+      { type: 'text', text: `Node 1:2 at scale 2: 1 × 1 px, ${png.length} bytes, written to ${outFile}` },
+    ])
+    expect(png.toString('base64')).toBe(PNG_BASE64)
+    expect(png.subarray(0, PNG_SIGNATURE.length)).toStrictEqual(PNG_SIGNATURE)
+    expect(await readdir(join(directory, 'frames'))).toStrictEqual(['hero.png'])
+  })
+
+  it('reports an export it could not write as an error naming the file', async () => {
+    // Arrange - a directory stands where the file should go
+    const client = await connect(
+      fakeBridge({ ok: true, value: { base64: PNG_BASE64, width: 1, height: 1 }, logs: [] }).bridge
+    )
+    const directory = await scratch()
+    const outFile = join(directory, 'taken.png')
+    await mkdir(outFile)
+
+    // Act
+    const result = await client.callTool({
+      name: 'figma_export_png',
+      arguments: { nodeId: '1:2', scale: 1, outFile, timeoutSeconds: 5 },
+    })
+
+    // Assert
+    expect(result.isError).toBe(true)
+    expect(parseText(result).error.message).toMatch(
+      new RegExp(`^The PNG was exported but not written to ${outFile.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}: `)
+    )
+    expect(await readdir(directory)).toStrictEqual(['taken.png'])
+  })
+
+  it.for([
+    ['a relative', 'frames/hero.png'],
+    ['a non-PNG', '/tmp/hero.jpg'],
+  ])('refuses %s outFile without reaching the bridge', async ([, outFile]) => {
+    const { bridge, requests } = fakeBridge({ ok: true, value: { base64: PNG_BASE64, width: 1, height: 1 }, logs: [] })
+    const client = await connect(bridge)
+
+    const result = await client.callTool({
+      name: 'figma_export_png',
+      arguments: { nodeId: '1:2', scale: 1, outFile, timeoutSeconds: 5 },
+    })
+
+    expect(result.isError).toBe(true)
+    expect(parseText(result)).toStrictEqual({
+      error: { message: `The output file ${outFile} is not an absolute path ending in .png. ${NOT_SENT}` },
+      logs: [],
+    })
+    expect(requests).toStrictEqual([])
   })
 })

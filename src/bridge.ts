@@ -11,6 +11,7 @@ import {
   type BridgeFile,
   ChallengeSchema,
   type Command,
+  type CommandFailure,
   type CommandResult,
   HelloSchema,
   HubToAgentSchema,
@@ -49,10 +50,10 @@ interface IPending {
   timer: NodeJS.Timeout
 }
 
-const failure = (message: string): CommandResult => ({ ok: false, error: { message }, logs: [] })
+const failure = (message: string): CommandFailure => ({ ok: false, error: { message }, logs: [] })
 
 // A request that settles before reaching Figma changed nothing in the file.
-const notSent = (reason: string): CommandResult => failure(`${reason}. The command was not sent to Figma.`)
+export const notSent = (reason: string): CommandFailure => failure(`${reason}. The command was not sent to Figma.`)
 
 // Once a command has reached Figma, a missing reply says nothing about whether it ran.
 const lost = (reason: string): CommandResult =>
