@@ -1,7 +1,8 @@
+import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
-import { mkdir, mkdtemp, readdir, readFile, rm, truncate, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, truncate, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 import { MAX_LINE_BYTES } from '@dumdummisha/mcp-kit'
@@ -124,7 +125,7 @@ describe('createServer', () => {
     expect(tools.map((tool) => [tool.name, tool.annotations])).toStrictEqual([
       ['figma_status', { readOnlyHint: true, openWorldHint: false }],
       ['figma_run_script', { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }],
-      ['figma_export_png', { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false }],
+      ['figma_export_png', { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }],
       ['figma_outline', { readOnlyHint: true, openWorldHint: true }],
       ['figma_inspect', { readOnlyHint: true, openWorldHint: true }],
       ['figma_render', { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }],
@@ -225,9 +226,10 @@ describe('createServer', () => {
   })
 
   it.for<[string, Record<string, string>]>([
-    ['both', { code: 'return 1', codeFile: '/tmp/script.js' }],
-    ['neither', {}],
-  ])('refuses %s of code and codeFile without reaching the bridge', async ([, script]) => {
+    ['both of', { code: 'return 1', codeFile: '/tmp/script.js' }],
+    ['neither of', {}],
+    ['an empty code with', { code: '', codeFile: '/tmp/script.js' }],
+  ])('refuses %s code and codeFile without reaching the bridge', async ([, script]) => {
     const { bridge, requests } = fakeBridge({ ok: true, value: null, logs: [] })
     const client = await connect(bridge)
 
@@ -241,6 +243,20 @@ describe('createServer', () => {
     expect(requests).toStrictEqual([])
   })
 
+  it('refuses an empty code without reaching the bridge', async () => {
+    const { bridge, requests } = fakeBridge({ ok: true, value: null, logs: [] })
+    const client = await connect(bridge)
+
+    const result = await client.callTool({ name: 'figma_run_script', arguments: { code: '', timeoutSeconds: 1 } })
+
+    expect(result.isError).toBe(true)
+    expect(parseText(result)).toStrictEqual({
+      error: { message: `The script in code is empty. ${NOT_SENT}` },
+      logs: [],
+    })
+    expect(requests).toStrictEqual([])
+  })
+
   it.for<[string, (directory: string) => Promise<{ path: string; reason: string }>]>([
     ['a relative path', () => Promise.resolve({ path: 'script.js', reason: 'is not an absolute path' })],
     [
@@ -248,15 +264,33 @@ describe('createServer', () => {
       (directory) => {
         const path = join(directory, 'missing.js')
 
-        return Promise.resolve({ path, reason: `cannot be read: ENOENT: no such file or directory, stat '${path}'` })
+        return Promise.resolve({ path, reason: `cannot be read: ENOENT: no such file or directory, open '${path}'` })
       },
     ],
     ['a directory', (directory) => Promise.resolve({ path: directory, reason: 'is not a regular file' })],
+    [
+      'a FIFO nothing writes to',
+      (directory) => {
+        const path = join(directory, 'fifo.js')
+        execFileSync('mkfifo', [path])
+
+        return Promise.resolve({ path, reason: 'is not a regular file' })
+      },
+    ],
     [
       'an empty file',
       async (directory) => {
         const path = join(directory, 'empty.js')
         await writeFile(path, '')
+
+        return { path, reason: 'is empty' }
+      },
+    ],
+    [
+      'a file holding only a byte order mark',
+      async (directory) => {
+        const path = join(directory, 'bom.js')
+        await writeFile(path, Buffer.from([0xef, 0xbb, 0xbf]))
 
         return { path, reason: 'is empty' }
       },
@@ -577,6 +611,48 @@ describe('createServer', () => {
     expect(png.toString('base64')).toBe(PNG_BASE64)
     expect(png.subarray(0, PNG_SIGNATURE.length)).toStrictEqual(PNG_SIGNATURE)
     expect(await readdir(join(directory, 'frames'))).toStrictEqual(['hero.png'])
+    expect((await stat(outFile)).mode & 0o777).toBe(0o600)
+  })
+
+  it.for<[string, (directory: string) => Promise<{ outFile: string; written: string }>]>([
+    [
+      'through a symbolic link followed by ..',
+      async (directory) => {
+        // The kernel resolves link/.. to the link target's parent, real/, where a lexical join would say directory/.
+        await mkdir(join(directory, 'real', 'sub'), { recursive: true })
+        await symlink(join(directory, 'real', 'sub'), join(directory, 'link'))
+
+        return { outFile: `${join(directory, 'link')}/../hero.png`, written: join(directory, 'real', 'hero.png') }
+      },
+    ],
+    [
+      'with the longest name a folder entry takes',
+      (directory) => {
+        // 255 bytes is the longest file name APFS and ext4 accept.
+        const written = join(directory, `${'a'.repeat(251)}.png`)
+
+        return Promise.resolve({ outFile: written, written })
+      },
+    ],
+  ])('writes an export to outFile %s', async ([, arrange]) => {
+    // Arrange
+    const client = await connect(
+      fakeBridge({ ok: true, value: { base64: PNG_BASE64, width: 1, height: 1 }, logs: [] }).bridge
+    )
+
+    const directory = await scratch()
+    const { outFile, written } = await arrange(directory)
+
+    // Act
+    const result = await client.callTool({
+      name: 'figma_export_png',
+      arguments: { nodeId: '1:2', scale: 1, outFile, timeoutSeconds: 5 },
+    })
+
+    // Assert
+    expect(result.isError).toBeFalsy()
+    expect((await readFile(written)).toString('base64')).toBe(PNG_BASE64)
+    expect((await readdir(dirname(written))).filter((name) => name.endsWith('.partial'))).toStrictEqual([])
   })
 
   it('reports an export it could not write as an error naming the file', async () => {

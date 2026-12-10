@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
-import { mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
+import { constants } from 'node:fs'
+import { mkdir, open, realpath, rename, rm, writeFile } from 'node:fs/promises'
 import { basename, dirname, isAbsolute, join } from 'node:path'
 
 import {
@@ -8,6 +9,7 @@ import {
   type IStoredSignIn,
   MAX_LINE_BYTES,
   NO_TARGET,
+  PRIVATE_FILE_MODE,
   registerSignInTools,
   stamp,
   textResult,
@@ -67,7 +69,7 @@ const scriptOf = async (
   timeoutMs: number
 ): Promise<string | CommandFailure> => {
   if (code !== undefined && path === undefined) {
-    return code
+    return code === '' ? notSent('The script in code is empty') : code
   }
 
   if (code !== undefined || path === undefined) {
@@ -81,14 +83,13 @@ const scriptOf = async (
   }
 
   try {
-    const stats = await stat(path)
+    // One open file is checked and read, so a generator rewriting the path in between cannot slip another one through.
+    // O_NONBLOCK keeps a FIFO named here from holding the call until something writes to it.
+    await using file = await open(path, constants.O_RDONLY | constants.O_NONBLOCK)
+    const stats = await file.stat()
 
     if (!stats.isFile()) {
       return refused('is not a regular file')
-    }
-
-    if (stats.size === 0) {
-      return refused('is empty')
     }
 
     // JSON only grows the script, so a file larger than one message is refused before it is read into memory.
@@ -96,7 +97,12 @@ const scriptOf = async (
       return refused(`is ${stats.size} bytes, more than the ${MAX_MESSAGE_BYTES} one bridge message carries`)
     }
 
-    const script = UTF8.decode(await readFile(path))
+    // Decoding drops a byte order mark, so a file holding only one is empty too.
+    const script = UTF8.decode(await file.readFile())
+    if (script === '') {
+      return refused('is empty')
+    }
+
     const bytes = requestMessageBytes(session, { kind: 'run', code: script }, timeoutMs)
 
     if (bytes > MAX_MESSAGE_BYTES) {
@@ -113,15 +119,18 @@ const scriptOf = async (
   }
 }
 
-// Written to a temporary file beside the target and renamed over it, so a reader never sees half a file.
+// Written to a private temporary file beside the target and renamed over it, so a reader never sees half a file and
+// the image is no more readable than an export to a private file should be. The parent is resolved once and named in
+// both paths, so a symbolic link followed by `..` cannot put them in different folders.
 const writeFileWhole = async (path: string, content: Buffer): Promise<void> => {
-  const partial = join(dirname(path), `.${basename(path)}.${randomUUID()}.partial`)
-
   await mkdir(dirname(path), { recursive: true })
 
+  const parent = await realpath(dirname(path))
+  const partial = join(parent, `.${randomUUID()}.partial`)
+
   try {
-    await writeFile(partial, content)
-    await rename(partial, path)
+    await writeFile(partial, content, { flag: 'wx', mode: PRIVATE_FILE_MODE })
+    await rename(partial, join(parent, basename(path)))
   } catch (error) {
     await rm(partial, { force: true })
     throw error
@@ -203,7 +212,6 @@ export const createServer = (
       inputSchema: z.object({
         code: z
           .string()
-          .min(1)
           .optional()
           .describe(
             'Body of an async function with `figma` and `console` in scope; `await` works and `return` sends a value ' +
@@ -271,8 +279,8 @@ export const createServer = (
         timeoutSeconds: timeoutParameter,
         session: sessionParameter,
       }),
-      // Writes the PNG to outFile when one is given, as figma_render writes to outDir; nothing in Figma changes.
-      annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      // With outFile it replaces whatever file is at that path; nothing in Figma changes.
+      annotations: { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false },
     },
     fitted(
       (isError) =>

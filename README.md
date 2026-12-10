@@ -100,7 +100,7 @@ After updating the server, restart every agent session that runs it at the same 
 
 ### Approvals
 
-`figma_status`, `figma_outline`, `figma_inspect` and `figma_auth_status` are marked read-only, `figma_render` and `figma_export_png` write image files, `figma_login` and `figma_login_cancel` change the sign-in, and `figma_run_script` and `figma_logout` are marked destructive. Your client and its permission rules decide whether it asks before running a tool:
+`figma_status`, `figma_outline`, `figma_inspect` and `figma_auth_status` are marked read-only, `figma_render` writes image files, `figma_login` and `figma_login_cancel` change the sign-in, and `figma_run_script`, `figma_export_png` (whose `outFile` replaces a file) and `figma_logout` are marked destructive. Your client and its permission rules decide whether it asks before running a tool:
 
 - **Codex** runs the read-only tools without asking and asks before the others in an interactive session. Headless `codex exec` cannot ask, so it cancels those calls before they reach the server. For trusted headless runs, set `approval_mode = "approve"` under `[mcp_servers.misha-figma.tools.figma_run_script]` in `~/.codex/config.toml`, or `default_tools_approval_mode = "approve"` under `[mcp_servers.misha-figma]` for every tool of the server.
 - **OpenCode** turns on Code Mode for each server by default: the model reaches the tools through code execution, and per-tool permission rules (such as one for `misha-figma_figma_run_script`) do not apply to them. Add `"codemode": false` to the server's entry when you rely on those rules.
