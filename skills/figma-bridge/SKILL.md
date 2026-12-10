@@ -25,12 +25,21 @@ misha-figma has two ways into a file, each with its own prerequisite:
 
 1. Call `figma_status`. Each entry in `sessions` has `session`, `file` (`name`, and `key`, which may be null) and `connectedAt`; the name is the one the file had when the plugin connected.
 2. Pass that `session` on every call for that file. A call without one goes to the only connected file and fails when several are connected. Sessions change whenever the plugin reconnects (the hub process exited, the window was reopened): on "No connected Figma file has the given session", call `figma_status` again.
-3. Run `figma_run_script` with `code` and `timeoutSeconds`. Read before you write and edit in small steps.
+3. Run `figma_run_script` with the script and `timeoutSeconds`. Read before you write and edit in small steps.
 4. Check with `figma_export_png` (`nodeId`, `scale`, `timeoutSeconds`): it returns the PNG and a line such as `Node 12:34 at scale 1: 375 × 812 px`.
+
+### Script and Image Inputs
+
+`figma_run_script` takes the script in exactly one of two inputs; passing both or neither is refused:
+
+- `code`, the script itself, for a short script you write in the call: `{"code": "return figma.currentPage.name", "timeoutSeconds": 10}`.
+- `codeFile`, an absolute path to a UTF-8 file holding the same script body, for a large or generated script (a page builder with its measured layout, say), so the script is not written out as tool input: `{"codeFile": "/tmp/build-page.js", "timeoutSeconds": 120}`. The file is read when the call arrives, so edit it and call again. A relative path, a missing or unreadable file, a directory, an empty file, a file that is not UTF-8 and one too large for a bridge message are refused, naming the path and the reason.
+
+`figma_export_png` returns the image to you unless you pass `outFile`, an absolute path ending in `.png`. Then it writes the PNG there (creating missing folders and replacing a file already there) and returns only a line such as `Node 12:34 at scale 1: 1440 × 12600 px, 4183214 bytes, written to /tmp/page.png`, with no image. Use it when a program compares the image (a pixel diff against a screenshot) rather than you looking at it, or when the PNG is too large for one response: `{"nodeId": "12:34", "scale": 1, "outFile": "/tmp/page.png", "timeoutSeconds": 60}`.
 
 ## How Scripts Run
 
-- `code` is the body of an async function with the parameters `figma` (the Plugin API) and `console`. `await` works at the top level; `return` sends a value back: `return figma.currentPage.selection.map((node) => node.id)`.
+- The script (`code`, or the content of `codeFile`) is the body of an async function with the parameters `figma` (the Plugin API) and `console`. `await` works at the top level; `return` sends a value back: `return figma.currentPage.selection.map((node) => node.id)`.
 - `console` has only `log`, `info`, `warn` and `error`; any other method throws. Each call adds one line to `logs`: strings as they are, other values as JSON (serialized as below), joined with spaces. Logs come back on success and on failure.
 - A success is `{"value": ..., "logs": [...]}`; a failure is an error result `{"error": {"message": ..., "stack": ...}, "logs": [...]}` (`stack` only for a thrown `Error`; any other thrown value is reported as its string form).
 
@@ -62,7 +71,8 @@ After every script, successful or not, the plugin closes an undo step (`figma.co
 - "Another command is still running in this file": nothing ran. Wait and call again.
 - "The script ran, but its result is too large for one MCP response", or "The command finished in Figma, but its result ...": the edits are in the file, only the result was lost. Return less; do not repeat the edits.
 - "The script failed, and its error and logs are too large", or "The command failed in Figma, and its error report ...": the script may have changed the file. Log less, and inspect before running it again.
-- "The PNG is too large for one MCP response": nothing changed. Use a smaller `scale`.
+- "The PNG is too large for one MCP response": nothing changed. Use a smaller `scale`, or pass `outFile`.
+- "The PNG was exported but not written to ...": nothing changed in Figma; the reason follows (a folder you cannot write, a directory at that path). Fix it and export again.
 - "Node X does not exist or cannot be exported": find the id with a script.
 
 Never re-run a script that creates or deletes nodes before checking what the first run did: that is how content gets duplicated or lost.
@@ -72,8 +82,9 @@ Never re-run a script that creates or deletes nodes before checking what the fir
 - Bridge wait, set by you: `timeoutSeconds`, required on every script and export, 0.001 to 2,147,483.647 (the longest Node timer). Then a "may have run" error, while Figma keeps running the command.
 - Client wait, set by your MCP client: Antigravity CLI 1.5.25 180 s and Codex CLI 0.174.0 300 s (measured; Codex docs say 60 s), both sending a cancellation; Claude Desktop 240 s, Gemini CLI 600 s by default, OpenCode 2.x 12 h (docs); Claude Code 2.1.319 about 28 h, and a call running past 2 minutes becomes a background task (docs). When a client gives up, the command still runs in Figma: treat it as "may have run".
 - Result size the model sees, set by your MCP client: Antigravity CLI 1.5.25 saves a lazily loaded tool's result over 10,240 bytes to a file and gives the model only the path (measured); Claude Code allows 25,000 tokens and saves text over 50,000 characters to a file (docs); Codex CLI 0.174.0 has no default limit (measured).
-- One MCP response, enforced by the server: 10,420,224 bytes (the MCP SDK's 10 MiB stdio read buffer less a 64 KiB read in reserve). A larger result becomes an error. Base64 adds a third, so a PNG over about 7.8 MB does not fit.
-- One WebSocket message, enforced by the plugin and the hub: 100 MiB, for the command and for its result. The plugin refuses to send a larger result and says whether the command finished.
+- One MCP response, enforced by the server: 10,420,224 bytes (the MCP SDK's 10 MiB stdio read buffer less a 64 KiB read in reserve). A larger result becomes an error. Base64 adds a third, so a PNG over about 7.8 MB does not fit unless you pass `outFile`.
+- One WebSocket message, enforced by the plugin and the hub: 100 MiB, for the command and for its result. The plugin refuses to send a larger result and says whether the command finished. A `codeFile` script still travels as one such message, so a file whose command would pass 100 MiB is refused before it is sent.
+- A script from `codeFile` saves only the tool input: its value and logs still have to fit one MCP response, and an exported PNG still has to fit one WebSocket message even with `outFile`.
 - Figma: the plugin must run in each file, in the desktop app. Plan limits apply through the Plugin API, such as the Starter plan's 3 pages per file and one variable mode per collection.
 
 So set `timeoutSeconds` below your client's limit, so the bridge reports the timeout, and return small JSON: ids and the fields you need.

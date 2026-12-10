@@ -17,18 +17,20 @@ The reading tools call Figma's REST API with a personal access token and need no
 
 ## Tools
 
-| Tool                 | What it does                                                                                                         | Needs                       |
-| -------------------- | -------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `figma_outline`      | Outlines a file, page or section from a pasted URL, or finds a screen by name or copy.                               | Personal access token       |
-| `figma_inspect`      | Returns the exact spec of one screen or element: copy, colors, type styles, fonts, layout and components.            | Personal access token       |
-| `figma_render`       | Renders nodes to image files, and can attach them or have a vision model describe them.                              | Personal access token       |
-| `figma_status`       | Lists the connected files with the session to pass to the other tools, or says why none is connected and what to do. | Nothing                     |
-| `figma_run_script`   | Runs Plugin API JavaScript in a connected file and returns its value as JSON, with its `console.log` lines.          | Desktop app with the plugin |
-| `figma_export_png`   | Renders a node of a connected file to PNG and returns the image.                                                     | Desktop app with the plugin |
-| `figma_login`        | Opens the page in your browser where you paste a personal access token, and returns at once.                         | You, at the browser         |
-| `figma_auth_status`  | Says how a sign-in went and, when asked, whether the stored token still works.                                       | Nothing                     |
-| `figma_login_cancel` | Ends a sign-in that is waiting for you.                                                                              | Nothing                     |
-| `figma_logout`       | Forgets the stored token and says where to revoke it in Figma.                                                       | Nothing                     |
+| Tool                 | What it does                                                                                                                                          | Needs                       |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `figma_outline`      | Outlines a file, page or section from a pasted URL, or finds a screen by name or copy.                                                                | Personal access token       |
+| `figma_inspect`      | Returns the exact spec of one screen or element: copy, colors, type styles, fonts, layout and components.                                             | Personal access token       |
+| `figma_render`       | Renders nodes to image files, and can attach them or have a vision model describe them.                                                               | Personal access token       |
+| `figma_status`       | Lists the connected files with the session to pass to the other tools, or says why none is connected and what to do.                                  | Nothing                     |
+| `figma_run_script`   | Runs Plugin API JavaScript, given as `code` or read from `codeFile`, in a connected file and returns its value as JSON, with its `console.log` lines. | Desktop app with the plugin |
+| `figma_export_png`   | Renders a node of a connected file to PNG and returns the image, or writes it to `outFile`.                                                           | Desktop app with the plugin |
+| `figma_login`        | Opens the page in your browser where you paste a personal access token, and returns at once.                                                          | You, at the browser         |
+| `figma_auth_status`  | Says how a sign-in went and, when asked, whether the stored token still works.                                                                        | Nothing                     |
+| `figma_login_cancel` | Ends a sign-in that is waiting for you.                                                                                                               | Nothing                     |
+| `figma_logout`       | Forgets the stored token and says where to revoke it in Figma.                                                                                        | Nothing                     |
+
+`figma_run_script` takes the script as `code` (`{"code": "return figma.currentPage.name", "timeoutSeconds": 10}`) or, for a large or generated script, as `codeFile`, an absolute path to a UTF-8 file it reads on every call (`{"codeFile": "/tmp/build-page.js", "timeoutSeconds": 120}`), so the agent does not write the script out as tool input. `figma_export_png` with `outFile`, an absolute `.png` path (`{"nodeId": "12:34", "scale": 1, "outFile": "/tmp/page.png", "timeoutSeconds": 60}`), writes the PNG there and returns only the path, the pixel size and the byte count, for a program to compare rather than the model to look at.
 
 A reading tool that has no token, or whose token Figma rejects, tells the agent to call `figma_login` while you are there, and an agent working without you to report that it is blocked. A plugin tool with no connected file says to run the plugin in the desktop app. Each plugin window runs one command at a time, so a second command for the same file fails as busy until the first finishes.
 
@@ -98,7 +100,7 @@ After updating the server, restart every agent session that runs it at the same 
 
 ### Approvals
 
-`figma_status`, `figma_export_png`, `figma_outline`, `figma_inspect` and `figma_auth_status` are marked read-only, `figma_render` writes image files, `figma_login` and `figma_login_cancel` change the sign-in, and `figma_run_script` and `figma_logout` are marked destructive. Your client and its permission rules decide whether it asks before running a tool:
+`figma_status`, `figma_outline`, `figma_inspect` and `figma_auth_status` are marked read-only, `figma_render` and `figma_export_png` write image files, `figma_login` and `figma_login_cancel` change the sign-in, and `figma_run_script` and `figma_logout` are marked destructive. Your client and its permission rules decide whether it asks before running a tool:
 
 - **Codex** runs the read-only tools without asking and asks before the others in an interactive session. Headless `codex exec` cannot ask, so it cancels those calls before they reach the server. For trusted headless runs, set `approval_mode = "approve"` under `[mcp_servers.misha-figma.tools.figma_run_script]` in `~/.codex/config.toml`, or `default_tools_approval_mode = "approve"` under `[mcp_servers.misha-figma]` for every tool of the server.
 - **OpenCode** turns on Code Mode for each server by default: the model reaches the tools through code execution, and per-tool permission rules (such as one for `misha-figma_figma_run_script`) do not apply to them. Add `"codemode": false` to the server's entry when you rely on those rules.
@@ -130,8 +132,8 @@ From Figma:
 
 From the server:
 
-- A WebSocket message, a command or its result, is capped at 100 MiB (the `ws` library's default, `MAX_MESSAGE_BYTES` in `src/protocol.ts`). The plugin refuses to send a larger result and says whether the command finished.
-- Each MCP response must fit in one stdio line of the MCP SDK client (its 10 MiB read buffer less a 64 KiB reserve, `MAX_LINE_BYTES` from [mcp-kit](https://github.com/dumdummisha/mcp-kit)). A larger one comes back as an error that says what to do instead, such as exporting at a smaller scale or returning less.
+- A WebSocket message, a command or its result, is capped at 100 MiB (the `ws` library's default, `MAX_MESSAGE_BYTES` in `src/protocol.ts`). The plugin refuses to send a larger result and says whether the command finished. A script read from `codeFile` still travels as one message, so the server refuses a file whose command would pass the cap before sending it.
+- Each MCP response must fit in one stdio line of the MCP SDK client (its 10 MiB read buffer less a 64 KiB reserve, `MAX_LINE_BYTES` from [mcp-kit](https://github.com/dumdummisha/mcp-kit)). A larger one comes back as an error that says what to do instead, such as exporting at a smaller scale or to `outFile`, or returning less. A script from `codeFile` saves only the tool input; its result still has to fit.
 - The reading tools bound what one call fetches, renders and returns (`src/rest/config.ts` holds each bound with its reason); the workflow guide lists them for agents.
 
 From the caller and the MCP client:
