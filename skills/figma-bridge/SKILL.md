@@ -53,6 +53,8 @@ The value is serialized like `JSON.stringify` (`toJSON` is called, so a `Date` b
 ### Pages and Fonts
 
 - Pages load dynamically, so synchronous lookups such as `figma.getNodeById` throw. Use `figma.getNodeByIdAsync`, and `await page.loadAsync()` before reading another page. `figma.setCurrentPageAsync(page)` loads it too, but switches the page the user sees.
+- Under dynamic page loading, every Plugin API member that has an `Async` twin throws when called the synchronous way; use the twin. Measured in a file: `figma.getNodeById`, `figma.getStyleById`, `figma.getLocalTextStyles` and `figma.getLocalPaintStyles`, `figma.variables.getVariableById`, `getVariableCollectionById`, `getLocalVariables` and `getLocalVariableCollections`, an instance's `mainComponent` (`await node.getMainComponentAsync()`) and a component's `instances` (`await node.getInstancesAsync()`). A search from `figma.root` across pages throws until `await figma.loadAllPagesAsync()`; search one loaded page instead where you can.
+- An error thrown inside a callback that Figma itself calls (`findAll`, `findOne`, `findChildren`; `findAllWithCriteria` takes no callback) also shows the person at the Figma window a red "Plugin error" toast, even when the script catches it. Keep such callbacks to plain property checks (`type`, `name`), and do anything that can throw, such as `await node.getMainComponentAsync()`, in a loop over the nodes they returned.
 - Load every font of a text node before changing its text or style: `await Promise.all(node.getRangeAllFontNames(0, node.characters.length).map(figma.loadFontAsync))`.
 - A long synchronous loop blocks the Figma editor, and Figma cannot interrupt a running script.
 

@@ -205,7 +205,9 @@ export const createServer = (
         '`type` and a boolean `removed` (a node) becomes { id, name, type }, a Uint8Array a base64 string, a bigint a ' +
         'decimal string, and a circular reference "[circular]". Pages load dynamically: use figma.getNodeByIdAsync, ' +
         'figma.setCurrentPageAsync and page.loadAsync() before reading another page, and figma.loadFontAsync before ' +
-        'editing text. A plugin window runs one command at a time; a second fails as busy until the first finishes, ' +
+        "editing text; a member with an Async twin (an instance's mainComponent, getStyleById, getLocalVariables) " +
+        'throws when called the synchronous way, and an error inside a findAll or findOne callback also shows the ' +
+        'person in Figma an error toast. A plugin window runs one command at a time; a second fails as busy until the first finishes, ' +
         "even when its caller stopped waiting. A run's edits form one undo step unless the script commits undo " +
         'itself; an error does not roll them back. Pass the script as `code`, or for a large or generated script as ' +
         '`codeFile`, a file read on every call, so it is not written out as tool input.',
