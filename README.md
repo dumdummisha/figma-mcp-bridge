@@ -3,7 +3,7 @@
 An MCP server that lets AI agents read and edit Figma files. It reads the supported design files your Figma account can open through Figma's REST API, and edits files open in the Figma desktop app through a development plugin and the Plugin API, the same API Figma's own `use_figma` tool runs scripts against, with no MCP call quota. It works in Claude Code, OpenCode, Codex, Antigravity CLI and any other MCP client that speaks protocol revision 2026-07-28. The repository is `figma-mcp-bridge`; the server and package are `misha-figma`.
 
 - **Installing it for your agent?** Follow [Setup](#setup).
-- **Wondering how agents use the tools?** Read the usage guides, [`skills/workflow-figma/SKILL.md`](skills/workflow-figma/SKILL.md) for reading and [`skills/figma-bridge/SKILL.md`](skills/figma-bridge/SKILL.md) for editing, which the server links into your agents' skill folders.
+- **Wondering how agents use the tools?** Read the usage guides, [`skills/workflow-figma/SKILL.md`](skills/workflow-figma/SKILL.md) for reading and [`skills/figma-bridge/SKILL.md`](skills/figma-bridge/SKILL.md) for the plugin tools, editing and reading a design for code, which the server links into your agents' skill folders.
 - **Changing the server?** See [Development](#development).
 
 ## How it works
@@ -17,20 +17,25 @@ The reading tools call Figma's REST API with a personal access token and need no
 
 ## Tools
 
-| Tool                 | What it does                                                                                                                                          | Needs                       |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| `figma_outline`      | Outlines a file, page or section from a pasted URL, or finds a screen by name or copy.                                                                | Personal access token       |
-| `figma_inspect`      | Returns the exact spec of one screen or element: copy, colors, type styles, fonts, layout and components.                                             | Personal access token       |
-| `figma_render`       | Renders nodes to image files, and can attach them or have a vision model describe them.                                                               | Personal access token       |
-| `figma_status`       | Lists the connected files with the session to pass to the other tools, or says why none is connected and what to do.                                  | Nothing                     |
-| `figma_run_script`   | Runs Plugin API JavaScript, given as `code` or read from `codeFile`, in a connected file and returns its value as JSON, with its `console.log` lines. | Desktop app with the plugin |
-| `figma_export_png`   | Renders a node of a connected file to PNG and returns the image, or writes it to `outFile`.                                                           | Desktop app with the plugin |
-| `figma_login`        | Opens the page in your browser where you paste a personal access token, and returns at once.                                                          | You, at the browser         |
-| `figma_auth_status`  | Says how a sign-in went and, when asked, whether the stored token still works.                                                                        | Nothing                     |
-| `figma_login_cancel` | Ends a sign-in that is waiting for you.                                                                                                               | Nothing                     |
-| `figma_logout`       | Forgets the stored token and says where to revoke it in Figma.                                                                                        | Nothing                     |
+| Tool                  | What it does                                                                                                                                                     | Needs                       |
+| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| `figma_outline`       | Outlines a file, page or section from a pasted URL, or finds a screen by name or copy.                                                                           | Personal access token       |
+| `figma_inspect`       | Returns the exact spec of one screen or element: copy, colors, type styles, fonts, layout and components.                                                        | Personal access token       |
+| `figma_render`        | Renders nodes to image files, and can attach them or have a vision model describe them.                                                                          | Personal access token       |
+| `figma_status`        | Lists the connected files with the session to pass to the other tools, or says why none is connected and what to do.                                             | Nothing                     |
+| `figma_run_script`    | Runs Plugin API JavaScript, given as `code` or read from `codeFile`, in a connected file and returns its value as JSON, with its `console.log` lines.            | Desktop app with the plugin |
+| `figma_export_png`    | Renders a node of a connected file to PNG and returns the image, or writes it to `outFile`.                                                                      | Desktop app with the plugin |
+| `figma_design_tokens` | Reads the local variables per mode, as written and resolved through their aliases, with their CSS names, and the local text, effect and paint styles.            | Desktop app with the plugin |
+| `figma_layer_tree`    | Reads one node's layer tree for code: positions, sizes, paints by hex or variable, auto layout, text styles, and instances by component, variant and properties. | Desktop app with the plugin |
+| `figma_export_pngs`   | Writes several nodes of a connected file as PNG files into a folder, one export command per node, listing each file and each failure.                            | Desktop app with the plugin |
+| `figma_login`         | Opens the page in your browser where you paste a personal access token, and returns at once.                                                                     | You, at the browser         |
+| `figma_auth_status`   | Says how a sign-in went and, when asked, whether the stored token still works.                                                                                   | Nothing                     |
+| `figma_login_cancel`  | Ends a sign-in that is waiting for you.                                                                                                                          | Nothing                     |
+| `figma_logout`        | Forgets the stored token and says where to revoke it in Figma.                                                                                                   | Nothing                     |
 
 `figma_run_script` takes the script as `code` (`{"code": "return figma.currentPage.name", "timeoutSeconds": 10}`) or, for a large or generated script, as `codeFile`, an absolute path to a UTF-8 file it reads on every call (`{"codeFile": "/tmp/build-page.js", "timeoutSeconds": 120}`), so the agent does not write the script out as tool input. `figma_export_png` with `outFile`, an absolute `.png` path (`{"nodeId": "12:34", "scale": 1, "outFile": "/tmp/page.png", "timeoutSeconds": 60}`), writes the PNG there and returns only the path, the pixel size and the byte count, for a program to compare rather than the model to look at.
+
+The three design tools read a file open in the desktop app for code without the REST API, so they work while it is rate limited and below the Enterprise plan its variables endpoint needs. They run fixed read-only scripts through the plugin and return compact JSON: `{"timeoutSeconds": 60}` for the tokens, `{"nodeId": "12:34", "depth": 2, "timeoutSeconds": 60}` for a layer tree (without `depth`, the whole subtree), and `{"nodeIds": ["12:34", "12:56"], "scale": 2, "outDir": "/tmp/screens", "timeoutSeconds": 120}` for PNG files named `<name slug>-<id>.png`, replacing files of those names.
 
 A reading tool that has no token, or whose token Figma rejects, tells the agent to call `figma_login` while you are there, and an agent working without you to report that it is blocked. A plugin tool with no connected file says to run the plugin in the desktop app. Each plugin window runs one command at a time, so a second command for the same file fails as busy until the first finishes.
 
@@ -101,7 +106,7 @@ After updating the server, restart every agent session that runs it at the same 
 
 ### Approvals
 
-`figma_status`, `figma_outline`, `figma_inspect` and `figma_auth_status` are marked read-only, `figma_render` writes image files, `figma_login` and `figma_login_cancel` change the sign-in, and `figma_run_script`, `figma_export_png` (whose `outFile` replaces a file) and `figma_logout` are marked destructive. Your client and its permission rules decide whether it asks before running a tool:
+`figma_status`, `figma_outline`, `figma_inspect`, `figma_design_tokens`, `figma_layer_tree` and `figma_auth_status` are marked read-only, `figma_render` writes image files, `figma_login` and `figma_login_cancel` change the sign-in, and `figma_run_script`, `figma_export_png` (whose `outFile` replaces a file), `figma_export_pngs` (which replaces files of the same names in `outDir`) and `figma_logout` are marked destructive. Your client and its permission rules decide whether it asks before running a tool:
 
 - **Codex** runs the read-only tools without asking and asks before the others in an interactive session. Headless `codex exec` cannot ask, so it cancels those calls before they reach the server. For trusted headless runs, set `approval_mode = "approve"` under `[mcp_servers.misha-figma.tools.figma_run_script]` in `~/.codex/config.toml`, or `default_tools_approval_mode = "approve"` under `[mcp_servers.misha-figma]` for every tool of the server.
 - **OpenCode** turns on Code Mode for each server by default: the model reaches the tools through code execution, and per-tool permission rules (such as one for `misha-figma_figma_run_script`) do not apply to them. Add `"codemode": false` to the server's entry when you rely on those rules.
@@ -135,12 +140,12 @@ From Figma:
 From the server:
 
 - A WebSocket message, a command or its result, is capped at 100 MiB (the `ws` library's default, `MAX_MESSAGE_BYTES` in `src/protocol.ts`). The plugin refuses to send a larger result and says whether the command finished. A script read from `codeFile` still travels as one message, so the server refuses a file whose command would pass the cap before sending it.
-- Each MCP response must fit in one stdio line of the MCP SDK client (its 10 MiB read buffer less a 64 KiB reserve, `MAX_LINE_BYTES` from [mcp-kit](https://github.com/dumdummisha/mcp-kit)). A larger one comes back as an error that says what to do instead, such as exporting at a smaller scale or to `outFile`, or returning less. A script from `codeFile` saves only the tool input; its result still has to fit.
+- Each MCP response must fit in one stdio line of the MCP SDK client (its 10 MiB read buffer less a 64 KiB reserve, `MAX_LINE_BYTES` from [mcp-kit](https://github.com/dumdummisha/mcp-kit)). A larger one comes back as an error that says what to do instead, such as exporting at a smaller scale or to `outFile`, returning less, or reading a child of a layer tree. A script from `codeFile` saves only the tool input; its result still has to fit.
 - The reading tools bound what one call fetches, renders and returns (`src/rest/config.ts` holds each bound with its reason); the workflow guide lists them for agents.
 
 From the caller and the MCP client:
 
-- `timeoutSeconds`, required on every script and export, sets how long the bridge waits for Figma. Your MCP client may stop waiting sooner (Antigravity CLI 1.5.25 after 180 s and Codex CLI 0.174.0 after 300 s, as measured). Either way a script that is still running keeps running in the file.
+- `timeoutSeconds`, required on every plugin tool but `figma_status`, sets how long the bridge waits for Figma; for `figma_export_pngs` it covers the whole batch. Your MCP client may stop waiting sooner (Antigravity CLI 1.5.25 after 180 s and Codex CLI 0.174.0 after 300 s, as measured). Either way a script that is still running keeps running in the file.
 - Your MCP client may also save a long result to a file and give the model only its path. The bridge guide lists each client's wait and result-size limits.
 
 ## Development
