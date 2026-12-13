@@ -2,25 +2,30 @@ import { z } from 'zod'
 
 import { scriptWith } from './values.js'
 
-// Names each node to export and loads its page, so the export commands that follow find it ready. Missing nodes and
-// nodes that cannot be exported (a page, the document) are reported per node rather than failing the others. It only
-// reads.
+// Names each node to export and loads its page, so the export commands that follow find it ready. A missing node, one
+// that cannot be exported (a page, the document) and a lookup Figma fails (it has thrown "Unable to establish
+// connection to Figma" for an id the file does not hold) are reported per node rather than failing the others. It
+// only reads.
 const EXPORT_TARGETS_BODY = `
 const targets = {}
 for (const id of INPUT.nodeIds) {
-  const node = await figma.getNodeByIdAsync(id)
-  if (node === null) {
-    targets[id] = null
-    continue
+  try {
+    const node = await figma.getNodeByIdAsync(id)
+    if (node === null) {
+      targets[id] = null
+      continue
+    }
+    let page = node
+    while (page.type !== 'PAGE' && page.parent !== null) {
+      page = page.parent
+    }
+    if (page.type === 'PAGE') {
+      await page.loadAsync()
+    }
+    targets[id] = { name: node.name, isExportable: 'exportAsync' in node }
+  } catch (error) {
+    targets[id] = { error: error instanceof Error ? error.message : String(error) }
   }
-  let page = node
-  while (page.type !== 'PAGE' && page.parent !== null) {
-    page = page.parent
-  }
-  if (page.type === 'PAGE') {
-    await page.loadAsync()
-  }
-  targets[id] = { name: node.name, isExportable: 'exportAsync' in node }
 }
 return targets
 `
@@ -29,7 +34,7 @@ export const exportTargetsScript = (nodeIds: string[]): string => scriptWith({ n
 
 export const ExportTargetsReplySchema = z.record(
   z.string(),
-  z.object({ name: z.string(), isExportable: z.boolean() }).nullable()
+  z.union([z.object({ name: z.string(), isExportable: z.boolean() }), z.object({ error: z.string() })]).nullable()
 )
 
 // 255 bytes is the longest file name APFS and ext4 accept.

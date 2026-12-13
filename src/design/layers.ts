@@ -1,7 +1,9 @@
 import { z } from 'zod'
 
 import {
+  bindingNames,
   designNumber,
+  DesignReadError,
   EffectSchema,
   type FormattedEffect,
   type FormattedPaint,
@@ -12,11 +14,13 @@ import {
   PaintSchema,
   scriptWith,
   VariableAliasSchema,
+  type VariableName,
 } from './values.js'
 
 // Reads one node's subtree, `INPUT.depth` levels of children deep (null for all of them), with the properties a layout
 // in code needs, then names what the nodes refer to by id: text styles, main components, swapped components and bound
-// variables. Everything that can throw or wait (getMainComponentAsync and the other Async getters) runs in loops after
+// variables. A text with a field bound to a variable has its styled ranges read too, since one binding per field cannot
+// say which range it covers (getStyledTextSegments is a plain call, not a callback). Everything that can throw or wait (getMainComponentAsync and the other Async getters) runs in loops after
 // the walk, never inside a callback Figma calls, where a throw also shows the person in Figma an error toast
 // (figma-bridge skill, Pages and Fonts). It only reads; loading the node's page is not an edit.
 const LAYER_TREE_BODY = `
@@ -36,6 +40,7 @@ if (root.type === 'DOCUMENT') {
   }
 }
 const mixed = (value) => (value === figma.mixed ? 'mixed' : value)
+const TEXT_FIELDS = ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'letterSpacing', 'lineHeight', 'paragraphSpacing', 'paragraphIndent']
 const origin = 'absoluteTransform' in root ? root.absoluteTransform : [[1, 0, 0], [0, 1, 0]]
 const instances = []
 const textStyleIds = new Set()
@@ -84,6 +89,7 @@ const read = (node, level) => {
   }
   if ('effects' in node) {
     layer.effects = node.effects
+    collectAliases(layer.effects)
   }
   if ('cornerRadius' in node) {
     layer.cornerRadius =
@@ -121,9 +127,16 @@ const read = (node, level) => {
   if ('boundVariables' in node) {
     layer.boundVariables = node.boundVariables
     collectAliases(node.boundVariables)
+    if (node.type === 'TEXT' && TEXT_FIELDS.some((field) => field in node.boundVariables)) {
+      layer.textRanges = node
+        .getStyledTextSegments(['boundVariables'])
+        .map((segment) => ({ start: segment.start, end: segment.end, boundVariables: segment.boundVariables ?? {} }))
+      collectAliases(layer.textRanges)
+    }
   }
   if (node.type === 'INSTANCE') {
     layer.componentProperties = node.componentProperties
+    collectAliases(node.componentProperties)
     instances.push([node, layer])
   }
   if ('children' in node) {
@@ -173,7 +186,26 @@ export const layerTreeScript = (nodeId: string, depth: number | null): string =>
 
 const ComponentSchema = z.object({ name: z.string(), setName: z.string().nullable() })
 
-const ComponentPropertySchema = z.object({ type: z.string(), value: z.union([z.string(), z.boolean()]) })
+const ComponentPropertySchema = z.object({
+  type: z.string(),
+  value: z.union([z.string(), z.boolean()]),
+  boundVariables: z.object({ value: VariableAliasSchema.optional() }).optional(),
+})
+
+// What Figma keeps in a node's boundVariables: one alias per field, one per text range or paint for array fields
+// (fontSize, fills, textRangeFills), or one per property (componentProperties). Any other shape fails the read by
+// name rather than dropping a binding.
+const NodeBindingSchema = z.union([
+  VariableAliasSchema,
+  z.array(VariableAliasSchema),
+  z.record(z.string(), VariableAliasSchema),
+])
+
+const TextRangeSchema = z.object({
+  start: z.number(),
+  end: z.number(),
+  boundVariables: z.record(z.string(), VariableAliasSchema),
+})
 
 const SidesSchema = z.tuple([z.number(), z.number(), z.number(), z.number()])
 
@@ -215,7 +247,8 @@ const RawLayerSchema = z.object({
   layoutSizingHorizontal: z.string().optional(),
   layoutSizingVertical: z.string().optional(),
   layoutPositioning: z.string().optional(),
-  boundVariables: z.record(z.string(), z.unknown()).optional(),
+  boundVariables: z.record(z.string(), NodeBindingSchema).optional(),
+  textRanges: z.array(TextRangeSchema).optional(),
   componentProperties: z.record(z.string(), ComponentPropertySchema).optional(),
   mainComponent: ComponentSchema.nullable().optional(),
   childCount: z.number().optional(),
@@ -235,6 +268,41 @@ type LayerTreeReply = z.infer<typeof LayerTreeReplySchema>
 type RawLayer = z.infer<typeof RawLayerSchema>
 type Component = z.infer<typeof ComponentSchema>
 type AutoLayout = z.infer<typeof AutoLayoutSchema>
+
+type NodeBinding = z.infer<typeof NodeBindingSchema>
+type Alias = z.infer<typeof VariableAliasSchema>
+
+// One alias, as against a list or a map of them.
+const isAlias = (binding: NodeBinding): binding is Alias =>
+  !Array.isArray(binding) && VariableAliasSchema.safeParse(binding).success
+
+// A map of aliases by name, as componentProperties binds them.
+const aliasMap = (binding: NodeBinding | undefined): Record<string, Alias> =>
+  binding === undefined || Array.isArray(binding) || isAlias(binding) ? {} : binding
+
+type Binding = string | null | (string | null)[] | Record<string, string | null>
+
+type PropValue = string | boolean | null
+
+// The types whose keys Figma suffixes with `#` and the property's id (InstanceNode.setProperties); a VARIANT key is
+// the property's name as it is.
+const SUFFIXED_PROPERTY_TYPES = new Set(['TEXT', 'BOOLEAN', 'INSTANCE_SWAP'])
+
+const PROPERTY_ID_SUFFIX = /#\d+:\d+$/u
+
+// Bindings the output names elsewhere: on each paint and effect, on each component property, and per text range.
+const BINDINGS_NAMED_ELSEWHERE = new Set(['fills', 'strokes', 'effects', 'componentProperties'])
+
+const TEXT_FIELDS = new Set([
+  'fontFamily',
+  'fontSize',
+  'fontStyle',
+  'fontWeight',
+  'letterSpacing',
+  'lineHeight',
+  'paragraphSpacing',
+  'paragraphIndent',
+])
 
 export interface ILayer {
   id: string
@@ -260,8 +328,9 @@ export interface ILayer {
   font?: string
   component?: string | null
   variant?: string
-  props?: Record<string, string | boolean | null>
-  variables?: Record<string, string | null>
+  props?: Record<string, PropValue | { value: PropValue; variable: string | null }>
+  variables?: Record<string, Binding>
+  textRanges?: { start: number; end: number; variables: Record<string, string | null> }[]
   childrenNotShown?: number
   children?: ILayer[]
 }
@@ -300,16 +369,78 @@ const fontOf = (layer: RawLayer): string | undefined => {
 // Turns the script's reply into the compact tree: positions relative to the root and sizes in whole pixels, visible
 // paints and effects, and names wherever Figma has an id.
 export const layerTree = (reply: LayerTreeReply): ILayer => {
-  const variableName = (id: string): string | null => reply.variables[id] ?? null
+  const variableName: VariableName = (id) => reply.variables[id] ?? null
 
-  const boundVariables = (layer: RawLayer): Record<string, string | null> =>
-    Object.fromEntries(
-      Object.entries(layer.boundVariables ?? {}).flatMap(([property, value]) => {
-        const alias = VariableAliasSchema.safeParse(value)
+  // Every binding of the node by variable name, except those named on the paint, effect, component property or text
+  // range they belong to. A text whose bound fields cover it in one range has them here; several ranges go to
+  // textRanges.
+  const boundVariables = (layer: RawLayer): Record<string, Binding> => {
+    const ranges = layer.textRanges ?? []
 
-        return alias.success ? [[property, variableName(alias.data.id)]] : []
-      })
-    )
+    const fromNode = Object.entries(layer.boundVariables ?? {}).flatMap(([field, binding]): [string, Binding][] => {
+      if (BINDINGS_NAMED_ELSEWHERE.has(field) || (TEXT_FIELDS.has(field) && ranges.length > 0)) {
+        return []
+      }
+
+      if (Array.isArray(binding)) {
+        return [[field, binding.map((alias) => variableName(alias.id))]]
+      }
+
+      return [[field, isAlias(binding) ? variableName(binding.id) : bindingNames(binding, variableName)]]
+    })
+
+    const [onlyRange] = ranges
+    const fromText =
+      ranges.length === 1 && onlyRange !== undefined ? bindingNames(onlyRange.boundVariables, variableName) : {}
+
+    return { ...Object.fromEntries(fromNode), ...fromText }
+  }
+
+  const textRangesOf = (layer: RawLayer): Pick<ILayer, 'textRanges'> =>
+    (layer.textRanges ?? []).length < 2
+      ? {}
+      : {
+          textRanges: (layer.textRanges ?? []).map((range) => ({
+            start: range.start,
+            end: range.end,
+            variables: bindingNames(range.boundVariables, variableName),
+          })),
+        }
+
+  const propsOf = (layer: RawLayer): NonNullable<ILayer['props']> => {
+    const props: NonNullable<ILayer['props']> = {}
+    const keys = new Map<string, string>()
+    const nodeBindings = aliasMap(layer.boundVariables?.componentProperties)
+
+    for (const [key, property] of Object.entries(layer.componentProperties ?? {})) {
+      const name = SUFFIXED_PROPERTY_TYPES.has(property.type) ? key.replace(PROPERTY_ID_SUFFIX, '') : key
+      const other = keys.get(name)
+
+      if (other !== undefined) {
+        throw new DesignReadError(
+          `Instance ${layer.id} (${layer.name}) has two component properties that both come out named "${name}": ` +
+            `the keys "${other}" and "${key}". Read its componentProperties with figma_run_script. Nothing changed in ` +
+            'the file.'
+        )
+      }
+
+      keys.set(name, key)
+
+      const swapped =
+        property.type === 'INSTANCE_SWAP' && typeof property.value === 'string'
+          ? reply.components[property.value]
+          : undefined
+      const value = swapped === undefined ? property.value : swapped === null ? null : componentName(swapped)
+
+      // Figma names a property's binding on the property (ComponentProperties) and on the node (boundVariables);
+      // either says the same binding.
+      const alias = property.boundVariables?.value ?? nodeBindings[key]
+
+      props[name] = alias === undefined ? value : { value, variable: variableName(alias.id) }
+    }
+
+    return props
+  }
 
   const instanceOf = (layer: RawLayer): Pick<ILayer, 'component' | 'variant' | 'props'> => {
     if (layer.mainComponent === undefined) {
@@ -317,20 +448,7 @@ export const layerTree = (reply: LayerTreeReply): ILayer => {
     }
 
     const main = layer.mainComponent
-
-    const props = Object.fromEntries(
-      Object.entries(layer.componentProperties ?? {}).map(([key, property]) => {
-        const name = key.split('#')[0] ?? key
-
-        if (property.type !== 'INSTANCE_SWAP' || typeof property.value !== 'string') {
-          return [name, property.value]
-        }
-
-        const swapped = reply.components[property.value]
-
-        return [name, swapped === undefined || swapped === null ? null : componentName(swapped)]
-      })
-    )
+    const props = propsOf(layer)
 
     if (main === null) {
       return { component: null, props }
@@ -344,7 +462,7 @@ export const layerTree = (reply: LayerTreeReply): ILayer => {
   const format = (layer: RawLayer, isInAutoLayout: boolean): ILayer => {
     const fills = layer.fills === MIXED ? MIXED : formatPaints(layer.fills ?? [], variableName)
     const strokes = formatPaints(layer.strokes ?? [], variableName)
-    const effects = formatEffects(layer.effects ?? [])
+    const effects = formatEffects(layer.effects ?? [], variableName)
     const variables = boundVariables(layer)
     const isTextWithoutStyle = layer.textStyleId === ''
 
@@ -377,6 +495,7 @@ export const layerTree = (reply: LayerTreeReply): ILayer => {
       ...(isTextWithoutStyle ? { font: fontOf(layer) } : {}),
       ...instanceOf(layer),
       ...(Object.keys(variables).length === 0 ? {} : { variables }),
+      ...textRangesOf(layer),
       ...(layer.childCount === undefined ? {} : { childrenNotShown: layer.childCount }),
       ...(layer.children === undefined
         ? {}
