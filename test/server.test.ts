@@ -128,6 +128,9 @@ describe('createServer', () => {
       ['figma_status', { readOnlyHint: true, openWorldHint: false }],
       ['figma_run_script', { readOnlyHint: false, destructiveHint: true, idempotentHint: false, openWorldHint: true }],
       ['figma_export_png', { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }],
+      ['figma_design_tokens', { readOnlyHint: true, openWorldHint: false }],
+      ['figma_layer_tree', { readOnlyHint: true, openWorldHint: false }],
+      ['figma_export_pngs', { readOnlyHint: false, destructiveHint: true, idempotentHint: true, openWorldHint: false }],
       ['figma_outline', { readOnlyHint: true, openWorldHint: true }],
       ['figma_inspect', { readOnlyHint: true, openWorldHint: true }],
       ['figma_render', { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: true }],
@@ -485,22 +488,27 @@ describe('createServer', () => {
     cleanups.push(() => bridge.close())
     await bridge.start()
     const client = await connect(bridge)
+    const outDir = await scratch()
 
     // Act
     const results = await Promise.all([
       client.callTool({ name: 'figma_status', arguments: {} }),
       client.callTool({ name: 'figma_run_script', arguments: { code: 'return 1', timeoutSeconds: 1 } }),
       client.callTool({ name: 'figma_export_png', arguments: { nodeId: '1:2', scale: 1, timeoutSeconds: 1 } }),
+      client.callTool({ name: 'figma_design_tokens', arguments: { timeoutSeconds: 1 } }),
+      client.callTool({ name: 'figma_layer_tree', arguments: { nodeId: '1:2', timeoutSeconds: 1 } }),
+      client.callTool({
+        name: 'figma_export_pngs',
+        arguments: { nodeIds: ['1:2'], scale: 1, outDir, timeoutSeconds: 1 },
+      }),
     ])
 
     // Assert
     const message = 'The bridge could not load its token: The token file is a symbolic link. Delete it.'
 
-    expect(results.map((result) => [result.isError, parseText(result).error.message])).toStrictEqual([
-      [true, message],
-      [true, message],
-      [true, message],
-    ])
+    expect(results.map((result) => [result.isError, parseText(result).error.message])).toStrictEqual(
+      results.map(() => [true, message])
+    )
   })
 
   it('measures the line it sends: a result at the budget goes out whole, one byte longer is replaced', async () => {
