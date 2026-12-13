@@ -68,7 +68,7 @@ When the user describes a screen instead of linking it, skip the drilling: `figm
 
 **Look at a screen yourself.** `figma_render ... includeImages=true` attaches up to six images to the result. In Claude Code you can also open any rendered path with Read. Do this when the user asks you to look, when visual fidelity matters, or when comparing against a build.
 
-**Design to code.** Inspect the screen, take tokens and layout from the inspect output, and render it once with `includeImages=true` to check composition. Fonts named in the tokens (a product's custom display and text faces, for example) may be licensed; say so and pick a stand-in rather than assume they load.
+**Design to code.** Inspect the screen, take tokens and layout from the inspect output, and render it once with `includeImages=true` to check composition. A design system's tokens (variables) and text styles belong in the code once, generated from the file rather than retyped per screen; over REST, variables are Enterprise-only, so read them through the plugin (`figma-bridge`, Reading a Design for Code). Fonts named in the tokens (a product's custom display and text faces, for example) may be licensed; say so and pick a stand-in rather than assume they load.
 
 ## Data versus vision
 
@@ -91,7 +91,7 @@ Never take a hex value, font or piece of copy from a vision answer when inspect 
 ## Errors and limits
 
 - **Too large.** Every API response is capped at 30 MB (render downloads are not); a whole page fetched at full depth reached ~89 MB. `figma_inspect` refuses pages and sections, but only after fetching the node whole, so inspecting a large page can hit the cap first. Outline the page and target a section or screen.
-- **Rate limits.** File, node and image reads share Figma's strictest tier (roughly 10-20 per minute below Enterprise). A short `Retry-After` is waited out once; a long one fails with `RATE_LIMITED`, the plan tier and whether the seat is View/Collab ("low"). Cached results stay usable; do not pass `shouldRefresh` while rate limited.
+- **Rate limits.** File, node and image reads share Figma's strictest tier (roughly 10-20 per minute below Enterprise). A short `Retry-After` is waited out once; a long one fails with `RATE_LIMITED`, the plan tier and whether the seat is View/Collab ("low"); on a Starter plan with a view seat the wait has run to about 32 hours. Cached results stay usable; do not pass `shouldRefresh` while rate limited. When the file is open in the Figma desktop app with the bridge plugin, read it through the plugin meanwhile (`figma-bridge`, Reading a Design for Code): tokens, text styles, layer trees and PNGs, none of which counts against the REST limit.
 - **Auth.** `AUTH_MISSING` or `AUTH_INVALID` means the personal access token is absent, expired or missing a scope the tools need: stop, and sign in again as Setup says (`figma_login` with the human present, BLOCKED in a worker). `FORBIDDEN` means the token's account cannot open that file, or the token lacks a file scope.
 - **Not found.** Node ids come from outline output or the URL; a typo returns `NOT_FOUND`.
 - **Render limits.** At most 50 nodes per call; `includeImages` and `describe` need png or jpg. A node Figma cannot render (empty or invisible) is listed as failed without failing the rest.

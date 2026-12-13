@@ -58,6 +58,43 @@ The value is serialized like `JSON.stringify` (`toJSON` is called, so a `Date` b
 - Load every font of a text node before changing its text or style: `await Promise.all(node.getRangeAllFontNames(0, node.characters.length).map(figma.loadFontAsync))`.
 - A long synchronous loop blocks the Figma editor, and Figma cannot interrupt a running script.
 
+## Reading a Design for Code
+
+When the REST tools are rate limited, or the data is one only the Plugin API serves (variables and local styles below Enterprise), read the design with read-only scripts. Their results are often large: Claude Code saves a result over 50,000 characters to a file and gives you its path, so parse that file with a script (python or jq) instead of reading it.
+
+- **Tokens.** `await figma.variables.getLocalVariableCollectionsAsync()`, then `await figma.variables.getVariableByIdAsync(id)` for each of a collection's `variableIds`, and `valuesByMode` for the values. A value of type `VARIABLE_ALIAS` names another variable; follow the chain to a raw value. `variable.codeSyntax.WEB`, where the designer set it, is the variable's name in CSS (a custom property); primitives often have none, so name a semantic variable by its own code syntax and resolve the primitives it aliases to their values. Text styles: `await figma.getLocalTextStylesAsync()` gives each style's font, size, line height (`unit` `PIXELS` or `AUTO`), letter spacing (`PERCENT` or `PIXELS`) and text case. Generate the stylesheet from these once, rather than retyping values.
+- **A screen's layer tree.** Walk the frame and return, per node: name, type, position and size, visible fills (a `SOLID` paint as hex with its opacity; `paint.boundVariables.color` names the variable it uses), strokes and their weight, a text node's characters and text style (`textStyleId`, mapped to the style's name), auto-layout as one string (`layoutMode`, `itemSpacing`, the four paddings, both alignments), and for an instance its component and properties. Resolve each instance's component with `await node.getMainComponentAsync()` in the walk itself, not inside a `findAll` callback (see Pages and Fonts); for a variant, `main.parent` is the component set whose name the code uses. Designer notes are usually TEXT siblings of the screens in the same section: return them with their screen.
+
+  ```javascript
+  const styles = Object.fromEntries((await figma.getLocalTextStylesAsync()).map((s) => [s.id, s.name]))
+  const describe = async (n) => {
+    const o = {
+      n: n.name,
+      t: n.type,
+      x: Math.round(n.x),
+      y: Math.round(n.y),
+      w: Math.round(n.width),
+      h: Math.round(n.height),
+    }
+    if (n.type === 'TEXT') {
+      o.text = n.characters
+      o.style = typeof n.textStyleId === 'string' ? styles[n.textStyleId] : 'mixed'
+    }
+    if (n.layoutMode && n.layoutMode !== 'NONE')
+      o.layout = `${n.layoutMode} gap ${n.itemSpacing} pad ${n.paddingTop}/${n.paddingRight}/${n.paddingBottom}/${n.paddingLeft}`
+    if (n.type === 'INSTANCE') {
+      const main = await n.getMainComponentAsync()
+      o.component = (main?.parent?.type === 'COMPONENT_SET' ? main.parent.name + ' ' : '') + (main?.name ?? '?')
+      o.props = Object.fromEntries(Object.entries(n.componentProperties).map(([k, v]) => [k.split('#')[0], v.value]))
+    }
+    if ('children' in n) o.c = await Promise.all(n.children.map(describe))
+    return o
+  }
+  return describe(await figma.getNodeByIdAsync('<frame id>'))
+  ```
+
+- **Many PNGs in one call.** A script that returns `{ [node.name]: await node.exportAsync({ format: 'PNG', constraint: { type: 'SCALE', value: 2 } }) }` for a list of ids exports them all in one command; each `Uint8Array` arrives as base64 (see How Scripts Run), so decode the saved result file into PNG files with a script. The whole result has to fit one MCP response (see Limits): 29 screens at scale 2 came to 8.8 million characters, near the cap, so split a larger set into batches. `figma_export_png` with `outFile` stays the way to export one node.
+
 ## One Command at a Time
 
 Each plugin window runs one command (script or export) at a time. Another one for the same file fails at once with "Another command is still running in this file; try again when it has finished", and does not run. The window stays busy until the running command really ends, even after its caller timed out or cancelled.
