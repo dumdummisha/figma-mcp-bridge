@@ -550,17 +550,21 @@ export const createServer = (
           return errorResult(notSent(`The output folder ${outDir} cannot be created: ${errorMessage(error)}`))
         }
 
+        // The script is built first and the remaining time read once after, so the value checked is the value sent.
         // 1 ms is the shortest wait the bridge protocol carries.
-        if (deadline - Date.now() < 1) {
+        const targetsScript = exportTargetsScript(nodeIds)
+        const targetsTimeoutMs = deadline - Date.now()
+
+        if (targetsTimeoutMs < 1) {
           return errorResult(notSent('No time was left of timeoutSeconds'))
         }
 
         const targets = await runDesignScript(
           bridge,
           session,
-          exportTargetsScript(nodeIds),
+          targetsScript,
           ExportTargetsReplySchema,
-          deadline - Date.now(),
+          targetsTimeoutMs,
           signal
         )
 

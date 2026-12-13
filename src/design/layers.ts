@@ -124,10 +124,12 @@ const read = (node, level) => {
   if ('layoutPositioning' in node) {
     layer.layoutPositioning = node.layoutPositioning
   }
-  if ('boundVariables' in node) {
-    layer.boundVariables = node.boundVariables
-    collectAliases(node.boundVariables)
-    if (node.type === 'TEXT' && TEXT_FIELDS.some((field) => field in node.boundVariables)) {
+  // The Plugin API types boundVariables as optional, so a node can have the property with no value.
+  const bound = 'boundVariables' in node ? node.boundVariables : undefined
+  if (bound !== undefined && bound !== null) {
+    layer.boundVariables = bound
+    collectAliases(bound)
+    if (node.type === 'TEXT' && TEXT_FIELDS.some((field) => field in bound)) {
       layer.textRanges = node
         .getStyledTextSegments(['boundVariables'])
         .map((segment) => ({ start: segment.start, end: segment.end, boundVariables: segment.boundVariables ?? {} }))
@@ -408,7 +410,7 @@ export const layerTree = (reply: LayerTreeReply): ILayer => {
         }
 
   const propsOf = (layer: RawLayer): NonNullable<ILayer['props']> => {
-    const props: NonNullable<ILayer['props']> = {}
+    const entries: [string, NonNullable<ILayer['props']>[string]][] = []
     const keys = new Map<string, string>()
     const nodeBindings = aliasMap(layer.boundVariables?.componentProperties)
 
@@ -436,10 +438,12 @@ export const layerTree = (reply: LayerTreeReply): ILayer => {
       // either says the same binding.
       const alias = property.boundVariables?.value ?? nodeBindings[key]
 
-      props[name] = alias === undefined ? value : { value, variable: variableName(alias.id) }
+      entries.push([name, alias === undefined ? value : { value, variable: variableName(alias.id) }])
     }
 
-    return props
+    // fromEntries defines each name as the object's own property, so a property named __proto__ stays a property
+    // rather than reaching the setter an assignment would call.
+    return Object.fromEntries(entries)
   }
 
   const instanceOf = (layer: RawLayer): Pick<ILayer, 'component' | 'variant' | 'props'> => {

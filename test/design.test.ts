@@ -251,6 +251,48 @@ describe('[design] Tokens - figma_design_tokens', () => {
               scopes: [],
               unsupported: 'mode Light: {"hue":120} is not a variable value this tool reads',
             },
+            {
+              name: 'tint/ink',
+              type: 'COLOR',
+              scopes: [],
+              values: {
+                Light: { color: { alias: 'ink', collection: 'Color', resolved: '#ffffff' }, opacity: 50 },
+                Dark: { color: { alias: 'ink', collection: 'Color', resolved: BLACK }, opacity: 50 },
+              },
+            },
+            {
+              name: 'tint/ink-twice',
+              type: 'COLOR',
+              scopes: [],
+              values: {
+                Light: {
+                  color: { alias: 'tint/ink', collection: 'Color', resolved: { color: '#ffffff', opacity: 50 } },
+                  opacity: 50,
+                },
+                Dark: {
+                  color: { alias: 'tint/ink', collection: 'Color', resolved: { color: BLACK, opacity: 50 } },
+                  opacity: 50,
+                },
+              },
+            },
+            {
+              name: 'wash',
+              type: 'COLOR',
+              scopes: [],
+              // The nested composition keeps both opacities: the API defines no rule for combining them.
+              values: {
+                Light: {
+                  alias: 'tint/ink-twice',
+                  collection: 'Color',
+                  resolved: { color: { color: '#ffffff', opacity: 50 }, opacity: 50 },
+                },
+                Dark: {
+                  alias: 'tint/ink-twice',
+                  collection: 'Color',
+                  resolved: { color: { color: BLACK, opacity: 50 }, opacity: 50 },
+                },
+              },
+            },
           ],
         },
         { name: 'Spacing', modes: ['Value'], variables: spacing(BASE) },
@@ -403,6 +445,7 @@ describe('[design] Layer tree - figma_layer_tree', () => {
       Label: { value: 'Sign in', variable: 'copy/label' },
       'Issue # label': { value: 'No. 4', variable: 'copy/label' },
       'Show icon': true,
+      ['__proto__']: { value: 'Proto', variable: 'copy/label' },
       Icon: 'Icon/Arrow',
     },
   }
@@ -477,6 +520,19 @@ describe('[design] Layer tree - figma_layer_tree', () => {
       variables: { rotation: 'tilt/1' },
     },
     {
+      id: '3:8',
+      name: 'Caption',
+      type: 'TEXT',
+      x: 32,
+      y: 220,
+      w: 336,
+      h: 16,
+      sizing: 'FILL/HUG',
+      fills: ['#1f1b16'],
+      text: 'Help',
+      textStyle: 'Body/Default',
+    },
+    {
       id: '3:7',
       name: 'Footnote',
       type: 'TEXT',
@@ -506,7 +562,7 @@ describe('[design] Layer tree - figma_layer_tree', () => {
   })
 
   it.for<[number, object]>([
-    [0, { ...SCREEN, childrenNotShown: 5 }],
+    [0, { ...SCREEN, childrenNotShown: 6 }],
     [
       1,
       {
@@ -740,6 +796,37 @@ describe('[design] Exports - figma_export_pngs', () => {
 
     expect(await readdir(outDir)).toStrictEqual([])
     expect(exported).toStrictEqual(['3:1'])
+  })
+
+  it('should send the first script the same remaining time it checked, never less than 1 ms', async () => {
+    // Arrange - a 2 ms budget and a clock that moves 1 ms on every read: the check reads 1 ms left, and a second read
+    // between the check and the request would send 0
+    let now = 1_000_000
+    vi.spyOn(Date, 'now').mockImplementation(() => {
+      now += 1
+
+      return now
+    })
+    cleanups.push(() => {
+      vi.restoreAllMocks()
+    })
+    const requests: [string, number][] = []
+    const outDir = await scratch()
+
+    const client = await connectScripted((_session, command, timeoutMs) => {
+      requests.push([command.kind, timeoutMs])
+
+      return Promise.resolve({ ok: true, value: TARGETS, logs: [] })
+    })
+
+    // Act
+    await client.callTool({
+      name: 'figma_export_pngs',
+      arguments: { nodeIds: ['3:1'], scale: 1, outDir, timeoutSeconds: 0.002 },
+    })
+
+    // Assert
+    expect(requests).toStrictEqual([['run', 1]])
   })
 
   it('should send no export once timeoutSeconds is spent, counting from the call arriving', async () => {

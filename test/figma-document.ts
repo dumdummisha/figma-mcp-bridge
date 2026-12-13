@@ -179,6 +179,16 @@ const VARIABLES = [
     'm:light': { hue: 120 },
     'm:dark': { r: 0, g: 0, b: 0, a: 1 },
   }),
+  // A composed color whose color aliases another composed color, and an alias to it.
+  variable('V:tint', 'tint/ink', 'C:color', 'COLOR', {
+    'm:light': { color: alias('V:ink'), opacity: 50 },
+    'm:dark': { color: alias('V:ink'), opacity: 50 },
+  }),
+  variable('V:tintTwice', 'tint/ink-twice', 'C:color', 'COLOR', {
+    'm:light': { color: alias('V:tint'), opacity: 50 },
+    'm:dark': { color: alias('V:tint'), opacity: 50 },
+  }),
+  variable('V:wash', 'wash', 'C:color', 'COLOR', { 'm:light': alias('V:tintTwice'), 'm:dark': alias('V:tintTwice') }),
   variable('V:space4', 'space/4', 'C:spacing', 'FLOAT', { 'm:space': 16 }, { web: 'var(--space-4)', scopes: ['GAP'] }),
   variable(
     'V:tilt',
@@ -456,6 +466,8 @@ const SCREEN: INodeSpec = {
         'Label#12:0': { type: 'TEXT', value: 'Sign in' },
         'Issue # label#12:3': { type: 'TEXT', value: 'No. 4', boundVariables: { value: alias('V:copyLabel') } },
         'Show icon#12:1': { type: 'BOOLEAN', value: true },
+        // Cleaned, this name is __proto__, which an assignment into a plain object would not keep.
+        '__proto__#12:4': { type: 'TEXT', value: 'Proto', boundVariables: { value: alias('V:copyLabel') } },
         'Icon#12:2': { type: 'INSTANCE_SWAP', value: '2:3', preferredValues: [] },
       },
       mainComponentId: '2:2',
@@ -499,6 +511,19 @@ const SCREEN: INodeSpec = {
       boundVariables: { rotation: alias('V:tilt') },
       exportAsync: () => Promise.reject(new Error('Export failed: the node has nothing visible to render')),
     },
+    // The Plugin API types boundVariables as optional: this text has the property with no value.
+    textNode({
+      id: '3:8',
+      name: 'Caption',
+      absoluteTransform: at(132, 420),
+      width: 336,
+      height: 16,
+      characters: 'Help',
+      textStyleId: 'S:body',
+      fontName: { family: 'Figtree', style: 'Regular' },
+      fontSize: 16,
+      boundVariables: undefined,
+    }),
     textNode({
       id: '3:7',
       name: 'Footnote',

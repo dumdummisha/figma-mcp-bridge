@@ -251,7 +251,12 @@ type FormattedEasing = { easing: string; bezier?: number[]; bounce?: number }
 type RawToken = string | number | boolean | FormattedEasing
 
 // What a value comes to at the end of its chain: a raw value, or a composed color's color and opacity, each resolved.
-type ResolvedToken = RawToken | { color: string; opacity: number }
+// A composed color resolves to its color and its opacity percentage. Its color can alias another composed color, which
+// resolves the same way, so the structure nests; the Plugin API defines no rule for combining two opacities, so the
+// nested opacities are kept as they are rather than multiplied.
+type ResolvedComposed = { color: string | ResolvedComposed; opacity: number }
+
+type ResolvedToken = RawToken | ResolvedComposed
 
 type Resolution = { resolved: ResolvedToken } | { unresolved: string }
 
@@ -442,11 +447,23 @@ export const designTokens = (reply: TokensReply): IDesignTokens => {
       return opacity
     }
 
-    if (typeof color.resolved !== 'string' || typeof opacity.resolved !== 'number') {
-      return { unresolved: `the composed color of ${owner.name} does not resolve to a color and a number` }
+    const part = color.resolved
+
+    if (typeof part !== 'string' && !(typeof part === 'object' && 'opacity' in part)) {
+      return {
+        unresolved: `the color part of the composed color of ${owner.name} resolves to ${JSON.stringify(part)}, not a color`,
+      }
     }
 
-    return { resolved: { color: color.resolved, opacity: opacity.resolved } }
+    if (typeof opacity.resolved !== 'number') {
+      return {
+        unresolved:
+          `the opacity part of the composed color of ${owner.name} resolves to ${JSON.stringify(opacity.resolved)}, ` +
+          'not a number',
+      }
+    }
+
+    return { resolved: { color: part, opacity: opacity.resolved } }
   }
 
   const aliasToken = (id: string, owner: Variable, modes: Modes, chain: string[]): AliasToken => {
