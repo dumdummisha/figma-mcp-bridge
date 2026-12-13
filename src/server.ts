@@ -21,6 +21,7 @@ import { type Bridge, notSent } from './bridge.js'
 import { type CommandFailure, MAX_MESSAGE_BYTES, MAX_TIMEOUT_MS, requestMessageBytes } from './protocol.js'
 import { type FigmaFiles } from './rest/files.js'
 import { registerReadingTools } from './rest/tools.js'
+import { type AppNap } from './app-nap.js'
 import { SERVER_INFO } from './server-info.js'
 import { TOKEN_PATH } from './token.js'
 
@@ -164,7 +165,8 @@ const fitted =
 export const createServer = (
   bridge: Pick<Bridge, 'status' | 'request'>,
   files: FigmaFiles,
-  signIn: IStoredSignIn
+  signIn: IStoredSignIn,
+  figmaAppNap: () => Promise<AppNap | null>
 ): McpServer => {
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS })
 
@@ -176,7 +178,8 @@ export const createServer = (
         'List the Figma files connected through the Figma MCP Bridge plugin, with the session to pass to the other ' +
         'tools, or say why none is connected and what to do. A file connects when the plugin runs in it (Plugins › ' +
         'Development › Figma MCP Bridge in the Figma desktop app); its name is the one it had when the plugin ' +
-        'connected.',
+        'connected. On macOS it also reports appNap when App Nap is on for Figma, which stalls scripts while Figma ' +
+        'is in the background: pass its advice to the user.',
       inputSchema: z.object({}),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
@@ -190,7 +193,14 @@ export const createServer = (
           return textResult({ error: { message: status.error } }, true)
         }
 
-        return textResult({ ...status, bridgeTokenFile: TOKEN_PATH })
+        // Reported only when it needs the user: App Nap on, or a state the bridge could not read.
+        const appNap = await figmaAppNap()
+
+        return textResult({
+          ...status,
+          bridgeTokenFile: TOKEN_PATH,
+          ...(appNap === null || appNap.state === 'off' ? {} : { appNap }),
+        })
       }
     )
   )

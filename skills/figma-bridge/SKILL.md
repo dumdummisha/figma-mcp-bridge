@@ -87,6 +87,7 @@ Never re-run a script that creates or deletes nodes before checking what the fir
 - One MCP response, enforced by the server: 10,420,224 bytes (the MCP SDK's 10 MiB stdio read buffer less a 64 KiB read in reserve). A larger result becomes an error. Base64 adds a third, so a PNG over about 7.8 MB does not fit unless you pass `outFile`.
 - One WebSocket message, enforced by the plugin and the hub: 100 MiB, for the command and for its result. The plugin refuses to send a larger result and says whether the command finished. A `codeFile` script still travels as one such message, so a file whose command would pass 100 MiB is refused before it is sent.
 - A script from `codeFile` saves only the tool input: its value and logs still have to fit one MCP response, and an exported PNG still has to fit one WebSocket message even with `outFile`.
+- macOS App Nap: with Figma in the background, a script waiting on Figma's async calls can stall for hours at 0% CPU and keep the file busy. `figma_status` reports `appNap` when it is on for Figma (or could not be read), with advice: pass it to the user before long work. Turning it off is a setting on their Mac and needs a Figma restart, so it is theirs to approve.
 - Figma: the plugin must run in each file, in the desktop app. Plan limits apply through the Plugin API, such as the Starter plan's 3 pages per file and one variable mode per collection.
 
 So set `timeoutSeconds` below your client's limit, so the bridge reports the timeout, and return small JSON: ids and the fields you need.

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { runCli, serveOverStdio } from '@dumdummisha/mcp-kit'
 
+import { readFigmaAppNap } from './app-nap.js'
 import { Bridge } from './bridge.js'
 import { BRIDGE_PORT } from './protocol.js'
 import { FigmaApi } from './rest/api.js'
@@ -28,7 +29,7 @@ const serve = (): void => {
   // hub, which frees the port for the next session to take over, and the sign-in, which ends an attempt it owns.
   const bridge = new Bridge((signal) => loadToken(TOKEN_DIRECTORY, signal), BRIDGE_PORT)
 
-  serveOverStdio(() => createServer(bridge, files, signIn), {
+  serveOverStdio(() => createServer(bridge, files, signIn, () => readFigmaAppNap()), {
     close: async () => {
       await Promise.all([bridge.close(), signIn.close()])
     },

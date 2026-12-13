@@ -11,6 +11,7 @@ import { type Client } from '@modelcontextprotocol/client'
 import { loadSkills } from '@modelcontextprotocol/server/ext/skills/node'
 import { afterEach, describe, expect, it } from 'vitest'
 
+import { APP_NAP_ADVICE } from '../src/app-nap.js'
 import { Bridge, type BridgeStatus } from '../src/bridge.js'
 import { BRIDGE_PORT, type Command, type CommandResult, MAX_MESSAGE_BYTES } from '../src/protocol.js'
 import { FigmaApi } from '../src/rest/api.js'
@@ -77,10 +78,11 @@ const fakeBridge = (result: CommandResult) => {
 const connect = (
   bridge: Parameters<typeof createServer>[0],
   mode: 'auto' | 'legacy' = 'auto',
-  sent: string[] = []
+  sent: string[] = [],
+  appNap: Parameters<typeof createServer>[3] = () => Promise.resolve(null)
 ): Promise<Client> =>
   connectInMemory(
-    () => createServer(bridge, FILES, SIGN_IN),
+    () => createServer(bridge, FILES, SIGN_IN, appNap),
     (cleanup) => cleanups.push(cleanup),
     { mode, sent }
   )
@@ -175,6 +177,33 @@ describe('createServer', () => {
       code: -32022,
       data: { supported: ['2026-07-28'], requested: '2025-11-25' },
     })
+  })
+
+  it.each([
+    ['on', { state: 'on', advice: APP_NAP_ADVICE }],
+    ['unreadable', { state: 'unknown', error: 'defaults: command not found' }],
+  ] as const)('reports App Nap for Figma when it is %s', async (_name, appNap) => {
+    const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
+    const snapshot = { role: 'hub' as const, port: BRIDGE_PORT, sessions: [] }
+    const client = await connect({ ...bridge, status: () => Promise.resolve(snapshot) }, 'auto', [], () =>
+      Promise.resolve(appNap)
+    )
+
+    const result = await client.callTool({ name: 'figma_status', arguments: {} })
+
+    expect(parseText(result)).toStrictEqual({ ...snapshot, bridgeTokenFile: TOKEN_PATH, appNap })
+  })
+
+  it('leaves App Nap out when it is off for Figma', async () => {
+    const { bridge } = fakeBridge({ ok: true, value: null, logs: [] })
+    const snapshot = { role: 'hub' as const, port: BRIDGE_PORT, sessions: [] }
+    const client = await connect({ ...bridge, status: () => Promise.resolve(snapshot) }, 'auto', [], () =>
+      Promise.resolve({ state: 'off' })
+    )
+
+    const result = await client.callTool({ name: 'figma_status', arguments: {} })
+
+    expect(parseText(result)).toStrictEqual({ ...snapshot, bridgeTokenFile: TOKEN_PATH })
   })
 
   it('returns a failed session listing as an error result', async () => {

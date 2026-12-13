@@ -73,7 +73,10 @@ const connectSignedIn = async (): Promise<ISignedInServer> => {
     cacheDirectory: () => cache,
   })
 
-  const client = await connectInMemory(() => createServer(idleBridge, files, signIn), onTestFinished)
+  const client = await connectInMemory(
+    () => createServer(idleBridge, files, signIn, () => Promise.resolve(null)),
+    onTestFinished
+  )
   const results: string[] = []
 
   const call = async (name: string, args: Record<string, unknown> = {}) => {

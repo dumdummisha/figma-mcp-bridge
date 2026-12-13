@@ -70,7 +70,7 @@ const connectReader = async () => {
   })
 
   const client = await connectInMemory(
-    () => createServer(idleBridge, files, signIn),
+    () => createServer(idleBridge, files, signIn, () => Promise.resolve(null)),
     (cleanup) => cleanups.push(cleanup)
   )
 

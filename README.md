@@ -83,6 +83,7 @@ The server speaks only MCP protocol revision 2026-07-28 and refuses clients that
 
 4. For the plugin tools, in the Figma desktop app, choose **Plugins › Development › Import plugin from manifest…** and pick `plugin/manifest.json`.
 5. Open the file to edit and run **Plugins › Development › Figma MCP Bridge**. Paste the bridge token from `~/.figma-mcp-bridge/token` once (on macOS, `pbcopy < ~/.figma-mcp-bridge/token` copies it); the plugin keeps it. The server creates that token on its first start. Leave the plugin window open (you can collapse it) while agents work in the file.
+6. On macOS, turn off App Nap for Figma, then quit and reopen it: `defaults write com.figma.Desktop NSAppSleepDisabled -bool YES`. With App Nap on, macOS throttles Figma whenever another app is in front, and a script waiting on Figma's own async calls stalls with Figma at 0% CPU: measured, steps that take seconds took over an hour. With it off, the same script ran as fast in the background as in front (about 800 font loads and main-component reads in 2.1 s either way).
 
 The two tokens are separate: the personal access token lets the reading tools call Figma's API, and the bridge token lets the plugin and the server prove themselves to each other. Neither replaces the other.
 
@@ -126,6 +127,7 @@ From Figma:
 
 - The plugin must be running in each file, in the desktop app.
 - A long synchronous script blocks the Figma editor until it finishes, and Figma cannot interrupt a running script.
+- On macOS, App Nap throttles Figma while it is in the background unless it is turned off (Setup, step 6); a throttled script can run for hours and keeps the file busy meanwhile.
 - Plan limits still apply through the Plugin API, for example the Starter plan's 3 pages per file and single variable mode per collection.
 - The REST API rate-limits file, node and image reads by plan and seat. The reading tools wait out a short `Retry-After` once and otherwise report the limit; cached responses stay usable.
 - The REST API serves design files only, so the reading tools cannot open a Figma Slides deck, and no REST endpoint writes file content.
